@@ -1,0 +1,655 @@
+{
+  "schema_version": 1,
+  "currency": "RUB",
+  "categories": [
+    {
+      "id": "cuts",
+      "name": "Стрижки"
+    },
+    {
+      "id": "color",
+      "name": "Окрашивание"
+    },
+    {
+      "id": "tone",
+      "name": "Тонирование"
+    },
+    {
+      "id": "complex",
+      "name": "Сложное окрашивание"
+    },
+    {
+      "id": "lightening",
+      "name": "Обесцвечивание и тонирование"
+    },
+    {
+      "id": "color-tone",
+      "name": "Окрашивание + тонирование"
+    },
+    {
+      "id": "styling",
+      "name": "Укладки"
+    },
+    {
+      "id": "black-exit",
+      "name": "Выход из чёрного"
+    },
+    {
+      "id": "extensions",
+      "name": "Наращивание волос"
+    },
+    {
+      "id": "care",
+      "name": "Уход за волосами"
+    },
+    {
+      "id": "brows",
+      "name": "Брови"
+    },
+    {
+      "id": "nails",
+      "name": "Маникюр / педикюр"
+    },
+    {
+      "id": "peeling",
+      "name": "Пилинг"
+    },
+    {
+      "id": "lashes",
+      "name": "Ресницы"
+    },
+    {
+      "id": "permanent",
+      "name": "Перманент"
+    },
+    {
+      "id": "depilation",
+      "name": "Депиляция"
+    }
+  ],
+  "services": [
+    {
+      "id": "svc-001",
+      "category_id": "cuts",
+      "name": "Стрижка женская",
+      "source_name": "Стрижка женская",
+      "price_rub": 3500,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 3500,
+        "home_page": 3500
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-002",
+      "category_id": "cuts",
+      "name": "Стрижка мужская",
+      "source_name": "Стрижка мужская",
+      "price_rub": 3000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 3000,
+        "home_page": 3000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-003",
+      "category_id": "cuts",
+      "name": "Стрижка детская",
+      "source_name": "Стрижка детская",
+      "price_rub": 2000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 2000,
+        "home_page": 2000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-004",
+      "category_id": "cuts",
+      "name": "Стрижка по контуру",
+      "source_name": "Стрижка по контуру",
+      "price_rub": 2000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 2000,
+        "home_page": 2000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-005",
+      "category_id": "cuts",
+      "name": "Стрижка кончиков",
+      "source_name": "Стрижка кончиков",
+      "price_rub": 1000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 1000,
+        "home_page": 1000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-006",
+      "category_id": "cuts",
+      "name": "Стрижка чёлки",
+      "source_name": "Стрижка чёлки",
+      "price_rub": 800,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 800,
+        "home_page": 800
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-007",
+      "category_id": "color",
+      "name": "Окрашивание (корни)",
+      "source_name": "Окрашивание (корни)",
+      "price_rub": 5000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 5000,
+        "home_page": 5000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-008",
+      "category_id": "color",
+      "name": "Окрашивание (короткие)",
+      "source_name": "Окрашивание (короткие)",
+      "price_rub": 6000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 6000,
+        "home_page": 6000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-009",
+      "category_id": "color",
+      "name": "Окрашивание (средние)",
+      "source_name": "Окрашивание (средние)",
+      "price_rub": 7500,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 7500,
+        "home_page": 7500
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-010",
+      "category_id": "color",
+      "name": "Окрашивание (длинные)",
+      "source_name": "Окрашивание (длинные) *",
+      "price_rub": 8500,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 8500,
+        "home_page": 8500
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": "Доплата за длину и густоту +30% от стоимости (примечание со звёздочкой в прайсе).",
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-011",
+      "category_id": "tone",
+      "name": "Тонирование (короткие)",
+      "source_name": "Тонирование (короткие)",
+      "price_rub": 4500,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 4500,
+        "home_page": 4500
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-012",
+      "category_id": "tone",
+      "name": "Тонирование (средние)",
+      "source_name": "Тонирование (средние)",
+      "price_rub": 5500,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 5500,
+        "home_page": 5500
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-013",
+      "category_id": "tone",
+      "name": "Тонирование (длинные)",
+      "source_name": "Тонирование (длинные)",
+      "price_rub": 7000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 7000,
+        "home_page": 7000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-014",
+      "category_id": "complex",
+      "name": "Сложное окрашивание (короткие)",
+      "source_name": "Сложное окрашивание (короткие)",
+      "price_rub": 10500,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 10500,
+        "home_page": 10500
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-015",
+      "category_id": "complex",
+      "name": "Сложное окрашивание (средние)",
+      "source_name": "Сложное окрашивание (средние)",
+      "price_rub": 15000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 15000,
+        "home_page": 15000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-016",
+      "category_id": "complex",
+      "name": "Сложное окрашивание (длинные)",
+      "source_name": "Сложное окрашивание (длинные)",
+      "price_rub": 18000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 18000,
+        "home_page": 18000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-017",
+      "category_id": "lightening",
+      "name": "Обесцвечивание чёлки + тонирование",
+      "source_name": "Обесцвечивание чёлки + тонирование",
+      "price_rub": 7500,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 7500,
+        "home_page": 7500
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-018",
+      "category_id": "lightening",
+      "name": "Обесцвечивание чёлки, висков + тонирование",
+      "source_name": "Обесцвечивание чёлки, висков + тонирование",
+      "price_rub": 8500,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 8500,
+        "home_page": 8500
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-019",
+      "category_id": "color-tone",
+      "name": "Окрашивание + тонирование (короткие)",
+      "source_name": "Окрашивание + тонирование (короткие)",
+      "price_rub": 8000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 8000,
+        "home_page": 8000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-020",
+      "category_id": "color-tone",
+      "name": "Окрашивание + тонирование (средние)",
+      "source_name": "Окрашивание + тонирование (средние)",
+      "price_rub": 12000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 12000,
+        "home_page": 12000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-021",
+      "category_id": "color-tone",
+      "name": "Окрашивание + тонирование (длинные)",
+      "source_name": "Окрашивание + тонирование (длинные)",
+      "price_rub": 14000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 14000,
+        "home_page": 14000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-022",
+      "category_id": "styling",
+      "name": "Укладка на брашинг",
+      "source_name": "Укладка на брашинг",
+      "price_rub": 3000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 3000,
+        "home_page": null
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-023",
+      "category_id": "black-exit",
+      "name": "Выход из чёрного за один день (до 8 часов)",
+      "source_name": "Выход из чёрного за один день (до 8 часов)",
+      "price_rub": 20000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 20000,
+        "home_page": null
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": "до 8 часов",
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena",
+      "max_duration_minutes": 480
+    },
+    {
+      "id": "svc-024",
+      "category_id": "extensions",
+      "name": "Наращивание волос",
+      "source_name": "Наращивание волос",
+      "price_rub": 15000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 15000,
+        "home_page": 12000
+      },
+      "price_status": "conflict",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": "На главной 12 000 ₽, в полном прайсе 15 000 ₽. До уточнения показывать «Стоимость уточняется», оба значения оставить в данных.",
+      "bookable_as_request": true,
+      "specialist_id": null
+    },
+    {
+      "id": "svc-025",
+      "category_id": "cuts",
+      "name": "Барбер мужские стрижки",
+      "source_name": "Барбер мужские стрижки",
+      "price_rub": 2000,
+      "price_type": "fixed_listed",
+      "source_prices": {
+        "price_page": 2000,
+        "home_page": 2000
+      },
+      "price_status": "listed",
+      "source": "source/prices_text.txt",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": null,
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-026",
+      "category_id": "care",
+      "name": "Уход холодный ботокс",
+      "source_name": "Уход холодный ботокс",
+      "price_rub": null,
+      "price_type": "on_request",
+      "price_status": "unpriced",
+      "source": "source/home_text.txt (home_profile)",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": "Стоимость уточняется",
+      "bookable_as_request": true,
+      "specialist_id": "elena"
+    },
+    {
+      "id": "svc-027",
+      "category_id": "brows",
+      "name": "Брови — дизайн, окрашивание",
+      "source_name": "Брови — дизайн, окрашивание",
+      "price_rub": null,
+      "price_type": "on_request",
+      "price_status": "availability_unverified",
+      "source": "source/home_text.txt (footer)",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": "Уточните доступность и стоимость у администратора. Указано только в меню исходного сайта.",
+      "bookable_as_request": true,
+      "specialist_id": null
+    },
+    {
+      "id": "svc-028",
+      "category_id": "nails",
+      "name": "Маникюр / педикюр",
+      "source_name": "Маникюр / педикюр",
+      "price_rub": null,
+      "price_type": "on_request",
+      "price_status": "availability_unverified",
+      "source": "source/home_text.txt (footer)",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": "Уточните доступность и стоимость у администратора. Указано только в меню исходного сайта.",
+      "bookable_as_request": true,
+      "specialist_id": null
+    },
+    {
+      "id": "svc-029",
+      "category_id": "peeling",
+      "name": "Пилинг",
+      "source_name": "Пилинг",
+      "price_rub": null,
+      "price_type": "on_request",
+      "price_status": "availability_unverified",
+      "source": "source/home_text.txt (footer)",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": "Уточните доступность и стоимость у администратора. Указано только в меню исходного сайта.",
+      "bookable_as_request": true,
+      "specialist_id": null
+    },
+    {
+      "id": "svc-030",
+      "category_id": "lashes",
+      "name": "Ресницы — наращивание",
+      "source_name": "Ресницы — наращивание",
+      "price_rub": null,
+      "price_type": "on_request",
+      "price_status": "availability_unverified",
+      "source": "source/home_text.txt (footer)",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": "Уточните доступность и стоимость у администратора. Указано только в меню исходного сайта.",
+      "bookable_as_request": true,
+      "specialist_id": null
+    },
+    {
+      "id": "svc-031",
+      "category_id": "permanent",
+      "name": "Перманентный макияж",
+      "source_name": "Перманентный макияж",
+      "price_rub": null,
+      "price_type": "on_request",
+      "price_status": "availability_unverified",
+      "source": "source/home_text.txt (footer)",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": "Уточните доступность и стоимость у администратора. Указано только в меню исходного сайта.",
+      "bookable_as_request": true,
+      "specialist_id": null
+    },
+    {
+      "id": "svc-032",
+      "category_id": "depilation",
+      "name": "Депиляция",
+      "source_name": "Депиляция",
+      "price_rub": null,
+      "price_type": "on_request",
+      "price_status": "availability_unverified",
+      "source": "source/home_text.txt (footer)",
+      "duration_minutes": null,
+      "duration_note": null,
+      "note": "Уточните доступность и стоимость у администратора. Указано только в меню исходного сайта.",
+      "bookable_as_request": true,
+      "specialist_id": null
+    }
+  ],
+  "price_disclaimer": "Предложение по услугам в каталоге носит информационный характер и не является публичной офертой.",
+  "source_policy": "Полный прайс приоритетен при отсутствии конфликта. При конфликте не показывать числовую цену до подтверждения. Не считать цены актуализированными."
+}

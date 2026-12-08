@@ -1,0 +1,10 @@
+.env
+.venv/
+node_modules/
+dist/
+__pycache__/
+.pytest_cache/
+state/
+*.sqlite3*
+frontend/public/assets/photos/
+test-results/

@@ -1,0 +1,9 @@
+.git
+.venv
+.env
+state
+frontend/node_modules
+frontend/dist
+frontend/public/assets/photos
+**/__pycache__
+**/*.sqlite3*

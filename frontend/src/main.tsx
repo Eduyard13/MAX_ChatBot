@@ -1,0 +1,1192 @@
+import { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  ArrowLeft,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  LayoutGrid,
+  Home,
+  MapPin,
+  Search,
+  UserRound,
+  X,
+} from "lucide-react";
+import studio from "../../data/studio.json";
+import "./style.css";
+
+type Route = "home" | "services" | "booking" | "profile";
+type Service = {
+  id: string;
+  name: string;
+  category_id: string;
+  display_price: string;
+  note: string | null;
+  duration_note: string | null;
+  specialist_id: string | null;
+  price_rub: number | null;
+  price_status: string;
+};
+type Category = { id: string; name: string };
+type Photo = { id: string; path: string };
+type Catalog = {
+  services: Service[];
+  categories: Category[];
+  price_disclaimer: string;
+};
+type Entry = {
+  id: string;
+  service_id: string;
+  service_name: string;
+  status: "requested" | "confirmed" | "cancelled";
+  price: string;
+  requested_at: string | null;
+  notifications: string;
+};
+type Bridge = {
+  initData?: string;
+  requestContact?: () => Promise<{
+    phone?: string;
+    authDate?: string;
+    hash?: string;
+  }>;
+  initDataUnsafe?: { start_param?: string };
+  ready?: () => void;
+  BackButton?: {
+    show: () => void;
+    hide: () => void;
+    onClick: (fn: () => void) => void;
+    offClick: (fn: () => void) => void;
+  };
+};
+const bridge = () => (window as Window & { WebApp?: Bridge }).WebApp;
+const tabs = [
+  { id: "home", label: "Главная", icon: Home },
+  { id: "services", label: "Услуги", icon: LayoutGrid },
+  { id: "booking", label: "Запись", icon: CalendarDays },
+  { id: "profile", label: "Профиль", icon: UserRound },
+] as const;
+const logo = "/assets/approved-logo.webp";
+const titles = {
+  requested: "Ожидает согласования",
+  confirmed: "Визит подтверждён",
+  cancelled: "Отменена",
+};
+const moscow = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Europe/Moscow",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const month = new Intl.DateTimeFormat("ru-RU", {
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const readable = new Intl.DateTimeFormat("ru-RU", {
+  timeZone: "Europe/Moscow",
+  dateStyle: "long",
+  timeStyle: "short",
+});
+const cards = [
+  { id: "cuts", name: "Умные стрижки" },
+  { id: "color", name: "Окрашивание" },
+  { id: "care", name: "Уход за волосами" },
+];
+const DAY = 86400000;
+const today = () => moscow.format(new Date());
+const iso = (value: number) => new Date(value).toISOString().slice(0, 10);
+const millis = (value: string) => Date.parse(value + "T00:00:00Z");
+const weekday = (value: number) => (new Date(value).getUTCDay() + 6) % 7;
+
+async function api<T>(
+  url: string,
+  method = "GET",
+  payload?: object,
+): Promise<T> {
+  const response = await fetch(url, {
+    method,
+    headers: payload ? { "Content-Type": "application/json" } : {},
+    body: payload ? JSON.stringify(payload) : undefined,
+  });
+  const body = await response.json();
+  if (!response.ok)
+    throw new Error(body.message || "Не удалось выполнить запрос.");
+  return body as T;
+}
+
+function initialRoute(): Route {
+  const value =
+    bridge()?.initDataUnsafe?.start_param ||
+    new URLSearchParams(location.search).get("startapp") ||
+    location.pathname.slice(1);
+  return tabs.find((tab) => tab.id === value)?.id || "home";
+}
+
+function App() {
+  const [route, setRoute] = useState<Route>(initialRoute);
+  const [catalog, setCatalog] = useState<Catalog>();
+  const [media, setMedia] = useState<{
+    photos: Photo[];
+    category_visuals: Record<string, string | null>;
+  }>();
+  const [demo, setDemo] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState("");
+  const [category, setCategory] = useState("cuts");
+  const [query, setQuery] = useState("");
+  const [allCuts, setAllCuts] = useState(false);
+  const [detail, setDetail] = useState<Service>();
+  const [choose, setChoose] = useState(false);
+  const [service, setService] = useState<Service>();
+  const [date, setDate] = useState(today);
+  const [week, setWeek] = useState(
+    () => millis(today()) - weekday(millis(today())) * DAY,
+  );
+  const [slot, setSlot] = useState("");
+  const [times, setTimes] = useState<string[]>([]);
+  const [flexible, setFlexible] = useState(false);
+  const [summary, setSummary] = useState(false);
+  const [consent, setConsent] = useState(false);
+  const [contactConsent, setContactConsent] = useState(false);
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [proof, setProof] = useState<{ authDate: string; hash: string }>();
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [editing, setEditing] = useState<Entry>();
+  const [success, setSuccess] = useState<Entry>();
+  const [selected, setSelected] = useState<Entry>();
+  const [cancel, setCancel] = useState<Entry>();
+  const [off, setOff] = useState(false);
+  const [photo, setPhoto] = useState<Photo>();
+  const [busy, setBusy] = useState(false);
+  const draft = useRef({ key: crypto.randomUUID(), signature: "" });
+  const pending = useRef(false);
+  const scroll = useRef<Record<string, number>>({});
+  const specialist = studio.specialist;
+  const report = (reason: unknown) =>
+    setError(
+      reason instanceof Error
+        ? reason.message
+        : "Возникла ошибка. Попробуйте ещё раз.",
+    );
+  const pictures = (id: string) => media?.photos.find((item) => item.id === id);
+  const visual = (id: string) => pictures(media?.category_visuals[id] || "");
+  const img = (item: Photo | undefined) =>
+    item ? { backgroundImage: `url(/${item.path})` } : undefined;
+  const load = () =>
+    api<Entry[]>("/api/bookings").then(setEntries).catch(report);
+
+  async function bootstrap() {
+    setLoading(true);
+    setError("");
+    try {
+      const [data, config, photos] = await Promise.all([
+        api<Catalog>("/api/catalog"),
+        api<{ demo: boolean }>("/api/config"),
+        api<NonNullable<typeof media>>("/api/media"),
+      ]);
+      setCatalog(data);
+      setDemo(config.demo);
+      setMedia(photos);
+      const max = bridge();
+      if (max?.initData)
+        await api("/api/auth/max", "POST", { init_data: max.initData });
+      else if (config.demo) await api("/api/auth/demo", "POST", {});
+      else throw new Error("Для записи откройте ELENIUM в MAX.");
+      max?.ready?.();
+      setReady(true);
+    } catch (reason) {
+      report(reason);
+    } finally {
+      setLoading(false);
+    }
+  }
+  useEffect(() => {
+    void bootstrap();
+  }, []);
+  useEffect(() => {
+    function back(event: PopStateEvent) {
+      setDetail(undefined);
+      setSummary(false);
+      setSelected(undefined);
+      setPhoto(undefined);
+      setCancel(undefined);
+      setRoute(
+        tabs.find((tab) => tab.id === event.state?.route)?.id || initialRoute(),
+      );
+    }
+    history.replaceState({ route }, "");
+    window.addEventListener("popstate", back);
+    return () => window.removeEventListener("popstate", back);
+  }, []);
+  useEffect(() => {
+    if (route === "profile" && ready) void load();
+  }, [route, ready]);
+  useEffect(() => {
+    if (route !== "booking" || !service || flexible || !demo) return;
+    let current = true;
+    setTimes([]);
+    api<{ times: string[] }>(
+      `/api/availability?date=${date}&service_id=${service.id}`,
+    )
+      .then((data) => {
+        if (current) setTimes(data.times);
+      })
+      .catch((reason) => {
+        if (current) report(reason);
+      });
+    return () => {
+      current = false;
+    };
+  }, [route, service, date, flexible, demo]);
+  useEffect(() => {
+    const back = bridge()?.BackButton;
+    const action = () =>
+      detail
+        ? setDetail(undefined)
+        : summary
+          ? setSummary(false)
+          : history.back();
+    if (route !== "home" || detail || summary) {
+      back?.show();
+      back?.onClick(action);
+    } else back?.hide();
+    return () => back?.offClick(action);
+  }, [route, detail, summary]);
+
+  function go(next: Route) {
+    setError("");
+    setDetail(undefined);
+    if (next === route) return;
+    scroll.current[route] = window.scrollY;
+    history.pushState({ route: next }, "", next === "home" ? "/" : "/" + next);
+    setRoute(next);
+    requestAnimationFrame(() => window.scrollTo(0, scroll.current[next] || 0));
+  }
+  function browse(id = "cuts") {
+    setChoose(false);
+    setCategory(id);
+    setQuery("");
+    go("services");
+    requestAnimationFrame(() => window.scrollTo(0, 0));
+  }
+  function pick(item: Service) {
+    setService(item);
+    setEditing(undefined);
+    setSummary(false);
+    setSuccess(undefined);
+    setSlot("");
+    setFlexible(false);
+    setChoose(false);
+    go("booking");
+    requestAnimationFrame(() => window.scrollTo(0, 0));
+  }
+  function edit(entry: Entry) {
+    const item = catalog?.services.find((item) => item.id === entry.service_id);
+    if (!item) return;
+    pick(item);
+    setEditing(entry);
+    const previous = entry.requested_at?.slice(0, 10) || today();
+    setDate(previous);
+    setWeek(millis(previous) - weekday(millis(previous)) * DAY);
+  }
+  async function submit() {
+    if (!service || pending.current) return;
+    setError("");
+    setBusy(true);
+    pending.current = true;
+    const schedule = flexible
+      ? { flexible: true }
+      : { requested_date: date, requested_time: slot };
+    try {
+      let result: Entry;
+      if (editing)
+        result = await api("/api/bookings/" + editing.id, "PATCH", schedule);
+      else {
+        const payload = {
+          ...schedule,
+          service_id: service.id,
+          notification_consent: consent,
+          ...(!demo
+            ? {
+                contact_name: name,
+                contact_phone: phone,
+                contact_consent: contactConsent,
+                ...(proof ? { contact_proof: proof } : {}),
+              }
+            : {}),
+        };
+        const signature = JSON.stringify(payload);
+        if (draft.current.signature !== signature)
+          draft.current = { signature, key: crypto.randomUUID() };
+        result = await api("/api/bookings", "POST", {
+          ...payload,
+          idempotency_key: draft.current.key,
+        });
+      }
+      setSuccess(result);
+      setSummary(false);
+      setEditing(undefined);
+      setName("");
+      setPhone("");
+      setProof(undefined);
+      setContactConsent(false);
+      setConsent(false);
+      draft.current = { key: crypto.randomUUID(), signature: "" };
+      window.scrollTo(0, 0);
+    } catch (reason) {
+      report(reason);
+    } finally {
+      setBusy(false);
+      pending.current = false;
+    }
+  }
+  async function cancelBooking() {
+    if (!cancel || pending.current) return;
+    setBusy(true);
+    pending.current = true;
+    try {
+      await api("/api/bookings/" + cancel.id, "PATCH", { cancel: true });
+      setCancel(undefined);
+      setSelected(undefined);
+      await load();
+    } catch (reason) {
+      report(reason);
+    } finally {
+      setBusy(false);
+      pending.current = false;
+    }
+  }
+  const prominentCuts = [
+    "svc-001",
+    "svc-002",
+    "svc-003",
+    ...(catalog?.services
+      .filter(
+        (item) => item.category_id === "cuts" && item.name.includes("чёлки"),
+      )
+      .map((item) => item.id) || []),
+  ];
+  const visibleServices = catalog?.services.filter((item) =>
+    query
+      ? item.name
+          .toLocaleLowerCase("ru")
+          .includes(query.toLocaleLowerCase("ru").trim())
+      : item.category_id === category &&
+        (category !== "cuts" || allCuts || prominentCuts.includes(item.id)),
+  );
+  const dated = (entry: Entry) =>
+    entry.requested_at
+      ? readable.format(new Date(entry.requested_at)) + " (Москва)"
+      : "Подберём вместе";
+  const description = (id: string) =>
+    id === "cuts"
+      ? "Современные формы и индивидуальный подход"
+      : id === "complex"
+        ? "AIR TOUCH · OMBRÉ · SHATUSH"
+        : "Холодный ботокс";
+  const modal = (heading: string, close: () => void, body: React.ReactNode) => (
+    <div className="overlay" onClick={close}>
+      <section
+        className="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label={heading}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <button className="close" aria-label="Закрыть" onClick={close}>
+          <X size={21} />
+        </button>
+        <h2>{heading}</h2>
+        {body}
+      </section>
+    </div>
+  );
+
+  return (
+    <div className="app">
+      <header className={route === "home" ? "brand home-brand" : "brand"}>
+        {route !== "home" && !bridge()?.initData && (
+          <button
+            className="back"
+            aria-label="Назад"
+            onClick={() => history.back()}
+          >
+            <ArrowLeft size={22} />
+          </button>
+        )}
+        <img src={logo} alt="ELENIUM Beauty Studio" />
+      </header>
+      <main>
+        {loading && <p role="status">Загружаем ELENIUM…</p>}
+        {error && (
+          <div className="error" role="alert">
+            {error}
+            {!ready && (
+              <button onClick={() => void bootstrap()}>Повторить</button>
+            )}
+          </div>
+        )}
+        {catalog && route === "home" && (
+          <>
+            <section className="hero">
+              {pictures("photo-03") && (
+                <img
+                  className="hero-photo"
+                  src={"/" + pictures("photo-03")!.path}
+                  alt=""
+                />
+              )}
+              <h1>
+                Красота
+                <br />в гармонии
+                <br />с собой
+              </h1>
+              <div className="line" />
+              <div className="hero-caption">
+                <h2>{specialist.name}</h2>
+                <p>
+                  {specialist.title} · {specialist.experience}
+                </p>
+              </div>
+            </section>
+            <button
+              className="primary"
+              onClick={() => {
+                browse();
+                setChoose(true);
+              }}
+            >
+              <CalendarDays />
+              Записаться онлайн
+              <ChevronRight />
+            </button>
+            <details className="promo">
+              <summary>
+                <strong>−{studio.promotion.percent}%</strong>
+                <span>
+                  на первое
+                  <br />
+                  посещение<small>{studio.promotion.description}</small>
+                </span>
+                <i aria-hidden="true" />
+              </summary>
+              <p>
+                {studio.promotion.source_text}. Условия уточняются в студии.
+              </p>
+            </details>
+            <div className="heading-row">
+              <h2>Услуги студии</h2>
+              <button onClick={() => browse()}>
+                Все услуги <ChevronRight size={17} />
+              </button>
+            </div>
+            <div className="tile-grid">
+              {cards.map((card) => (
+                <button
+                  key={card.id}
+                  className="tile"
+                  onClick={() => browse(card.id)}
+                  style={img(visual(card.id))}
+                >
+                  <span>{card.name}</span>
+                </button>
+              ))}
+            </div>
+            <div className="contact-strip">
+              <MapPin />
+              <span>{studio.contacts.address}</span>
+              <Clock />
+              <span>10:00–22:00</span>
+            </div>
+            <section className="below" id="about">
+              <h2>О Елене</h2>
+              <p>{specialist.bio}</p>
+              <ul>
+                {specialist.specializations.map((text) => (
+                  <li key={text}>{text}</li>
+                ))}
+              </ul>
+              <p>{specialist.education}</p>
+              <div className="benefits">
+                {studio.benefits.map((item) => (
+                  <article className="panel" key={item.title}>
+                    <h3>{item.title}</h3>
+                    <p>{item.text}</p>
+                  </article>
+                ))}
+              </div>
+            </section>
+            {Boolean(media?.photos.length) && (
+              <section className="below">
+                <h2>Наши работы</h2>
+                <div className="gallery">
+                  {media?.photos.map((item, index) => (
+                    <button
+                      key={item.id}
+                      aria-label={"Открыть работу " + (index + 1)}
+                      onClick={() => setPhoto(item)}
+                    >
+                      <img
+                        loading="lazy"
+                        src={"/" + item.path}
+                        alt={"Работа " + (index + 1)}
+                      />
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+            <section className="below" id="reviews">
+              <h2>Отзывы</h2>
+              {studio.reviews.map((item) => (
+                <blockquote key={item.author}>
+                  <h3>{item.author}</h3>
+                  <p>{item.text}</p>
+                </blockquote>
+              ))}
+            </section>
+            <section className="below" id="contacts">
+              <h2>Контакты</h2>
+              <p>
+                {studio.contacts.address} · {studio.contacts.hours_display}
+              </p>
+              <p>
+                {studio.contacts.phone_display} · {studio.contacts.email}
+              </p>
+              {demo ? (
+                <small>
+                  В демонстрационном режиме связь со студией отключена.
+                </small>
+              ) : (
+                <div className="actions">
+                  <a href={"tel:" + studio.contacts.phone_e164}>Позвонить</a>
+                  <a href={"mailto:" + studio.contacts.email}>Почта</a>
+                  <a href={studio.contacts.telegram}>Telegram</a>
+                  <a href={studio.contacts.vk}>ВКонтакте</a>
+                </div>
+              )}
+              <p>
+                <small>{catalog.price_disclaimer}</small>
+              </p>
+            </section>
+          </>
+        )}
+        {catalog && route === "services" && (
+          <>
+            <h1>{choose ? "Выберите услугу" : "Услуги и цены"}</h1>
+            <div className="tabs" aria-label="Категории услуг">
+              {catalog.categories.map((item) => (
+                <button
+                  key={item.id}
+                  className={category === item.id && !query ? "active" : ""}
+                  onClick={() => {
+                    setCategory(item.id);
+                    setQuery("");
+                  }}
+                >
+                  {item.name}
+                </button>
+              ))}
+            </div>
+            {!query && (
+              <div className="banner" style={img(visual(category))}>
+                <div>
+                  <h2>
+                    {
+                      catalog.categories.find((item) => item.id === category)
+                        ?.name
+                    }
+                  </h2>
+                  {["cuts", "complex", "care"].includes(category) && (
+                    <p>{description(category)}</p>
+                  )}
+                </div>
+              </div>
+            )}
+            <div className="rows">
+              {visibleServices?.map((item) => (
+                <button key={item.id} onClick={() => setDetail(item)}>
+                  <span>{item.name}</span>
+                  <span>{item.display_price}</span>
+                  <ChevronRight size={15} />
+                </button>
+              ))}
+            </div>
+            {query &&
+              !catalog.services.some((item) =>
+                item.name.toLowerCase().includes(query.toLowerCase().trim()),
+              ) && <p>Ничего не найдено.</p>}
+            {!query &&
+              ["complex", "care"]
+                .filter((id) => id !== category)
+                .map((id) => (
+                  <button
+                    key={id}
+                    className="banner shortcut"
+                    onClick={() => {
+                      setCategory(id);
+                      window.scrollTo(0, 0);
+                    }}
+                    style={img(visual(id))}
+                  >
+                    <div>
+                      <h2>
+                        {
+                          catalog.categories.find((item) => item.id === id)
+                            ?.name
+                        }
+                      </h2>
+                      <p>{description(id)}</p>
+                      {id === "complex" && (
+                        <small>Выход из чёрного · Блонд эксперт</small>
+                      )}
+                    </div>
+                    {id === "complex" && (
+                      <b>
+                        от{" "}
+                        {Math.min(
+                          ...catalog.services
+                            .filter(
+                              (item) =>
+                                item.category_id === id &&
+                                item.price_status === "listed",
+                            )
+                            .map((item) => item.price_rub!),
+                        ).toLocaleString("ru-RU")}{" "}
+                        ₽
+                      </b>
+                    )}
+                    <ChevronRight size={17} />
+                  </button>
+                ))}
+            {!query && category === "cuts" && (
+              <button
+                className="more-cuts"
+                onClick={() => setAllCuts(!allCuts)}
+              >
+                {allCuts ? "Свернуть стрижки" : "Показать все стрижки"}
+              </button>
+            )}
+            <label className="search">
+              <Search size={18} />
+              <input
+                placeholder="Найти услугу"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              {query && (
+                <button onClick={() => setQuery("")} aria-label="Очистить">
+                  <X size={18} />
+                </button>
+              )}
+            </label>
+            <p className="caption">
+              * +30% за длину и густоту для отмеченной услуги.{" "}
+              {catalog.price_disclaimer}
+            </p>
+          </>
+        )}
+        {route === "booking" && (
+          <>
+            <h1>{editing ? "Перенести заявку" : "Онлайн-запись"}</h1>
+            {success ? (
+              <section className="panel">
+                <h2>{demo ? "Тестовая заявка создана" : "Заявка принята"}</h2>
+                <p>
+                  {success.service_name} · {dated(success)}
+                </p>
+                <p>№ {success.id} · Ожидает согласования</p>
+                <button className="primary" onClick={() => go("profile")}>
+                  Мои заявки
+                </button>
+                <button
+                  onClick={() => {
+                    setSuccess(undefined);
+                    go("home");
+                  }}
+                >
+                  На главную
+                </button>
+              </section>
+            ) : !service ? (
+              <section className="panel">
+                <h2>Выберите услугу</h2>
+                <p>Укажите удобное время после выбора услуги.</p>
+                <button
+                  className="primary"
+                  onClick={() => {
+                    browse();
+                    setChoose(true);
+                  }}
+                >
+                  К услугам
+                </button>
+              </section>
+            ) : (
+              <>
+                <button
+                  className="booking-service"
+                  onClick={() => setDetail(service)}
+                >
+                  <span
+                    className="thumb"
+                    style={img(visual(service.category_id))}
+                  />
+                  <span>
+                    <strong>{service.name}</strong>
+                    <b>{service.display_price}</b>
+                    <small>
+                      {service.note ||
+                        service.duration_note ||
+                        (service.category_id === "cuts"
+                          ? "Умные стрижки, которые подчёркивают вашу индивидуальность"
+                          : "Желаемое время согласовывает Елена.")}
+                    </small>
+                  </span>
+                </button>
+                <button
+                  className="specialist panel"
+                  onClick={() => {
+                    go("home");
+                    setTimeout(
+                      () => document.getElementById("about")?.scrollIntoView(),
+                      50,
+                    );
+                  }}
+                >
+                  <img src={logo} alt="" />
+                  <span>
+                    <strong>
+                      {service.specialist_id
+                        ? specialist.name
+                        : "Специалист уточняется"}
+                    </strong>
+                    {service.specialist_id && (
+                      <small>
+                        {specialist.title}
+                        <br />
+                        {specialist.experience}
+                      </small>
+                    )}
+                  </span>
+                  <ChevronRight size={18} />
+                </button>
+                <h2>Желаемая дата и время</h2>
+                <section className="calendar panel">
+                  <div className="month">
+                    <button
+                      aria-label="Предыдущая неделя"
+                      disabled={
+                        week <= millis(today()) - weekday(millis(today())) * DAY
+                      }
+                      onClick={() => setWeek(week - 7 * DAY)}
+                    >
+                      <ChevronLeft />
+                    </button>
+                    <span>{month.format(week + 3 * DAY)}</span>
+                    <button
+                      aria-label="Следующая неделя"
+                      disabled={week + 7 * DAY > millis(today()) + 6 * DAY}
+                      onClick={() => setWeek(week + 7 * DAY)}
+                    >
+                      <ChevronRight />
+                    </button>
+                  </div>
+                  <div className="calendar-grid">
+                    {["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map(
+                      (day, index) => {
+                        const value = iso(week + index * DAY);
+                        return (
+                          <div key={day}>
+                            <small>{day}</small>
+                            <button
+                              aria-label={value}
+                              aria-pressed={value === date && !flexible}
+                              disabled={
+                                value < today() ||
+                                week + index * DAY > millis(today()) + 6 * DAY
+                              }
+                              className={
+                                value === date && !flexible ? "active" : ""
+                              }
+                              onClick={() => {
+                                setDate(value);
+                                setSlot("");
+                                setFlexible(false);
+                              }}
+                            >
+                              {Number(value.slice(-2))}
+                            </button>
+                          </div>
+                        );
+                      },
+                    )}
+                  </div>
+                </section>
+                {demo ? (
+                  <div className="times">
+                    {times.map((value) => (
+                      <button
+                        key={value}
+                        className={value === slot && !flexible ? "active" : ""}
+                        onClick={() => {
+                          setSlot(value);
+                          setFlexible(false);
+                        }}
+                      >
+                        {value}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <label className="field">
+                    Время по Москве
+                    <input
+                      type="time"
+                      value={slot}
+                      onChange={(event) => {
+                        setSlot(event.target.value);
+                        setFlexible(false);
+                      }}
+                    />
+                  </label>
+                )}
+                <div className="booking-foot">
+                  <small>
+                    {demo
+                      ? "Демонстрационное расписание"
+                      : "Время согласовывает Елена"}
+                  </small>
+                  <button
+                    className={flexible ? "active" : ""}
+                    onClick={() => setFlexible(!flexible)}
+                  >
+                    Подберём вместе
+                  </button>
+                </div>
+                <button
+                  className="primary"
+                  disabled={!ready || (!flexible && !slot)}
+                  onClick={() => setSummary(true)}
+                >
+                  <CalendarDays />
+                  {editing ? "Проверить перенос" : "Отправить заявку"}
+                  <ChevronRight />
+                </button>
+              </>
+            )}
+          </>
+        )}
+        {route === "profile" && (
+          <>
+            <h1>Профиль</h1>
+            <section className="panel profile">
+              <img src={logo} alt="" />
+              <div>
+                <h2>{demo ? "Гость ELENIUM" : "Клиент ELENIUM"}</h2>
+                {demo && <small>Демонстрационный режим</small>}
+              </div>
+            </section>
+            <div className="heading-row">
+              <h2>Мои заявки</h2>
+              <button onClick={() => void load()} disabled={!ready}>
+                Обновить
+              </button>
+            </div>
+            {!entries.length && (
+              <section className="panel">
+                <h3>Здесь появятся ваши заявки</h3>
+                <p>Выберите услугу и предложите удобное время.</p>
+                <button className="primary" onClick={() => browse()}>
+                  Выбрать услугу
+                </button>
+              </section>
+            )}
+            {entries.map((entry) => (
+              <button
+                key={entry.id}
+                className="entry panel"
+                onClick={() => setSelected(entry)}
+              >
+                <span>
+                  <strong>{entry.service_name}</strong>
+                  <small>{dated(entry)}</small>
+                  <small>{titles[entry.status]}</small>
+                </span>
+                <ChevronRight size={18} />
+              </button>
+            ))}
+            <section className="profile-links">
+              {[
+                { id: "about", name: "О студии" },
+                { id: "reviews", name: "Отзывы" },
+                { id: "contacts", name: "Контакты" },
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    go("home");
+                    setTimeout(
+                      () => document.getElementById(item.id)?.scrollIntoView(),
+                      50,
+                    );
+                  }}
+                >
+                  {item.name}
+                  <ChevronRight size={16} />
+                </button>
+              ))}
+              <details>
+                <summary>Правила и конфиденциальность</summary>
+                <p>
+                  В демо используются синтетические контакты. Заявки хранятся до
+                  7 дней. В рабочем режиме имя и телефон передаются Елене только
+                  с согласия для согласования визита. Максимальный срок хранения
+                  в системе — 7 дней.
+                </p>
+              </details>
+              <button onClick={() => setOff(true)} disabled={!ready}>
+                Отключить уведомления
+                <ChevronRight size={16} />
+              </button>
+            </section>
+          </>
+        )}
+      </main>
+      <nav aria-label="Основная навигация">
+        {tabs.map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            aria-current={route === id ? "page" : undefined}
+            onClick={() => go(id)}
+          >
+            <Icon size={23} strokeWidth={1.6} />
+            {label}
+          </button>
+        ))}
+      </nav>
+      {detail &&
+        modal(
+          detail.name,
+          () => setDetail(undefined),
+          <>
+            <p className="detail-price">{detail.display_price}</p>
+            {visual(detail.category_id) && (
+              <img
+                className="detail-img"
+                src={"/" + visual(detail.category_id)!.path}
+                alt="Иллюстрация категории"
+              />
+            )}
+            <p>{detail.note}</p>
+            <p>{detail.duration_note}</p>
+            <button className="primary" onClick={() => pick(detail)}>
+              {detail.price_status === "listed"
+                ? "Записаться"
+                : "Уточнить услугу"}
+            </button>
+          </>,
+        )}
+      {summary &&
+        service &&
+        modal(
+          editing ? "Проверка переноса" : "Проверьте заявку",
+          () => {
+            if (!busy) setSummary(false);
+          },
+          <>
+            <p>
+              <strong>{service.name}</strong> · {service.display_price}
+            </p>
+            <p>
+              {flexible ? "Подберём вместе" : date + " · " + slot + " (Москва)"}
+            </p>
+            <p>
+              {demo
+                ? "Тестовая заявка с синтетическим контактом."
+                : "Елена согласует желаемое время вручную."}
+            </p>
+            {!demo && !editing && (
+              <>
+                <label className="field">
+                  Ваше имя
+                  <input
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    maxLength={80}
+                  />
+                </label>
+                <label className="field">
+                  Телефон
+                  <input
+                    type="tel"
+                    placeholder="+7…"
+                    value={phone}
+                    onChange={(event) => {
+                      setPhone(event.target.value);
+                      setProof(undefined);
+                    }}
+                  />
+                </label>
+                {bridge()?.requestContact && (
+                  <button
+                    onClick={() =>
+                      void bridge()
+                        ?.requestContact?.()
+                        .then((result) => {
+                          if (result.phone && result.hash && result.authDate) {
+                            setPhone("+" + result.phone.replace(/^\+/, ""));
+                            setProof({
+                              authDate: String(result.authDate),
+                              hash: result.hash,
+                            });
+                          } else setError("Введите номер вручную.");
+                        })
+                        .catch(() => setError("Введите номер вручную."))
+                    }
+                  >
+                    Поделиться номером из MAX
+                  </button>
+                )}
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={contactConsent}
+                    onChange={(event) =>
+                      setContactConsent(event.target.checked)
+                    }
+                  />
+                  Согласен(на) передать имя и телефон Елене Крупской для
+                  согласования визита
+                </label>
+              </>
+            )}
+            {!editing && (
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={consent}
+                  onChange={(event) => setConsent(event.target.checked)}
+                />
+                Получать подтверждение и напоминание в MAX
+              </label>
+            )}
+            <small>
+              Для личных уведомлений начните диалог с ботом. Статус заявки
+              всегда доступен в профиле.
+            </small>
+            {error && (
+              <p className="error" role="alert">
+                {error}
+              </p>
+            )}
+            <button
+              className="primary"
+              disabled={
+                busy ||
+                (!demo && !editing && (!contactConsent || !name || !phone))
+              }
+              onClick={() => void submit()}
+            >
+              {busy
+                ? "Сохраняем…"
+                : editing
+                  ? "Сохранить перенос"
+                  : "Подтвердить заявку"}
+            </button>
+          </>,
+        )}
+      {selected &&
+        modal(
+          selected.service_name,
+          () => setSelected(undefined),
+          <>
+            <p>
+              № {selected.id} · {selected.price}
+            </p>
+            <p>{dated(selected)}</p>
+            <p>{titles[selected.status]}</p>
+            <p className="caption">
+              {selected.notifications === "unavailable"
+                ? "Личные уведомления недоступны. Следите за статусом в профиле."
+                : selected.notifications === "sent"
+                  ? "MAX принял уведомление."
+                  : "Статус доставки проверяется."}
+            </p>
+            {selected.status !== "cancelled" &&
+              (!selected.requested_at ||
+                Date.parse(selected.requested_at) > Date.now()) && (
+                <div className="actions">
+                  <button
+                    onClick={() => {
+                      edit(selected);
+                      setSelected(undefined);
+                    }}
+                  >
+                    Перенести
+                  </button>
+                  <button
+                    onClick={() => {
+                      setCancel(selected);
+                      setSelected(undefined);
+                    }}
+                  >
+                    Отменить заявку
+                  </button>
+                </div>
+              )}
+          </>,
+        )}
+      {cancel &&
+        modal(
+          "Отменить заявку?",
+          () => {
+            if (!busy) setCancel(undefined);
+          },
+          <>
+            <p>Запланированное напоминание будет отменено.</p>
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={() => void cancelBooking()}
+            >
+              Да, отменить
+            </button>
+          </>,
+        )}
+      {off &&
+        modal(
+          "Отключить уведомления?",
+          () => setOff(false),
+          <button
+            className="primary"
+            onClick={() =>
+              void api("/api/notifications/off", "POST", {})
+                .then(() => {
+                  setOff(false);
+                  void load();
+                })
+                .catch(report)
+            }
+          >
+            Отключить
+          </button>,
+        )}
+      {photo &&
+        modal(
+          "Работа студии",
+          () => setPhoto(undefined),
+          <img
+            className="gallery-full"
+            src={"/" + photo.path}
+            alt="Работа студии"
+          />,
+        )}
+    </div>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);
