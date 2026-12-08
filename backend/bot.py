@@ -1,3 +1,4 @@
+import hashlib
 import hmac
 import json
 import os
@@ -8,6 +9,8 @@ from datetime import datetime, timedelta
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from .actions import admin_time, handle_action, tested_binding
+from .migration import seal, unseal
 from .max_api import app_button, visit_text
 from .store import Booking, CATEGORIES, MOSCOW, SERVICES, SLOTS, TTL
 
@@ -31,14 +34,34 @@ def identity(update):
     if type(uid) is not int or uid <= 0 or user.get("is_bot") is not False:
         return None
     event_id = callback.get("callback_id") or body.get("mid") or update.get("timestamp")
-    return uid, str(event_id), body.get("text") or "", callback
+    return uid, str(event_id), body.get("text") or "", callback, user
 
 
 def keyboard(nonce, choices):
     return [[{"type": "callback", "text": label, "payload": f"{nonce}:{key}"}] for key, label in choices]
 
 
-def advance(store, db, owner, uid, action, callback):
+def native_phone(store, update, uid):
+    message = update.get("message") or {}
+    if update.get("update_type") != "message_created" or message.get("link"):
+        return None
+    attachments = (message.get("body") or {}).get("attachments") or []
+    contacts = [item.get("payload") or {} for item in attachments if item.get("type") == "contact"]
+    if len(contacts) != 1:
+        return None
+    contact = contacts[0]
+    vcard, signature = contact.get("vcf_info"), contact.get("hash")
+    if (contact.get("max_info") or {}).get("user_id") != uid or not isinstance(vcard, str) or not isinstance(signature, str):
+        return None
+    vcard = vcard.replace(r"\r\n", "\r\n")
+    expected = hmac.new(store.token.encode(), vcard.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected.encode(), signature.encode()):
+        return None
+    numbers = re.findall(r"^TEL(?:;[^:\r\n]*)?:\+?([1-9][0-9]{7,14})\r?$", vcard, re.MULTILINE | re.IGNORECASE)
+    return "+" + numbers[0] if len(numbers) == 1 else None
+
+
+def advance(store, db, owner, uid, action, callback, profile, contact=None):
     existing = db.execute("SELECT * FROM dialogs_draft WHERE owner=? AND expires>?",
                           (owner, store.now())).fetchone()
     if action == "/chat":
@@ -46,7 +69,9 @@ def advance(store, db, owner, uid, action, callback):
     else:
         if not existing:
             return "Начните новую заявку командой /book.", None
-        state = json.loads(existing["data"])
+        state = (json.loads(existing["data"]) if store.demo else unseal(store.contacts_cipher, existing["data"]))
+        if not state:
+            return "Начните новую заявку командой /book.", None
         if callback:
             nonce, separator, action = action.partition(":")
             if not separator or nonce != existing["nonce"]:
@@ -70,10 +95,13 @@ def advance(store, db, owner, uid, action, callback):
         state.update(time=action, step="consent" if store.demo else "contact_consent")
     elif step == "contact_consent" and action == "agree":
         state["step"] = "name"
+    elif step == "name" and action == "use_name" and profile.get("display_name"):
+        state.update(name=profile["display_name"], step="phone")
     elif step == "name" and not callback and 1 <= len(action) <= 80:
         state.update(name=action, step="phone")
-    elif step == "phone" and not callback and re.fullmatch(r"\+[1-9]\d{7,14}", action):
-        state.update(phone=action, step="consent")
+    elif step == "phone" and not callback:
+        if contact or re.fullmatch(r"\+[1-9][0-9]{7,14}", action):
+            state.update(phone=contact or action, phone_verified=bool(contact), step="consent")
     elif step == "consent" and action in {"yes", "no"}:
         state.update(consent=action == "yes", step="review")
     elif step == "review" and action == "submit":
@@ -83,7 +111,8 @@ def advance(store, db, owner, uid, action, callback):
                            idempotency_key=existing["nonce"], notification_consent=state["consent"],
                            contact_name=state.get("name"), contact_phone=state.get("phone"),
                            contact_consent=not store.demo)
-            row = store.create(db, owner, form, "bot", uid)
+            row = store.create(db, owner, form, "bot", uid, profile,
+                               state["phone"] if state.get("phone_verified") else None)
         except (HTTPException, ValidationError) as error:
             message = error.detail["message"] if isinstance(error, HTTPException) else "Проверьте данные заявки."
             return message, keyboard(existing["nonce"], [("back", "Назад"), ("cancel", "Отменить")])
@@ -92,7 +121,7 @@ def advance(store, db, owner, uid, action, callback):
                               (row["id"],)).fetchone()
         if delivery["status"] == "queued":
             return None, None
-        return f"{'Тестовая заявка' if store.demo else 'Заявка'} № {row['id']} принята. Время ожидает согласования.", [
+        return f"{'Тестовая заявка' if store.demo else 'Заявка'} принята. Время ожидает согласования.", [
             [app_button("Мои записи", "profile")]]
     nonce = secrets.token_urlsafe(15)
     step = state["step"]
@@ -118,6 +147,8 @@ def advance(store, db, owner, uid, action, callback):
         choices = [("agree", "Согласен(на)")]
     elif step == "name":
         text = "Как к вам обращаться?"
+        if profile.get("display_name"):
+            choices = [("use_name", profile["display_name"])]
     elif step == "phone":
         text = "Укажите телефон в международном формате, начиная с +."
     elif step == "consent":
@@ -132,16 +163,20 @@ def advance(store, db, owner, uid, action, callback):
     if step != "category":
         choices.append(("back", "Назад"))
     choices.append(("cancel", "Отменить"))
+    data = json.dumps(state) if store.demo else seal(store.contacts_cipher, state)
     db.execute("INSERT OR REPLACE INTO dialogs_draft VALUES(?,?,?,?)",
-               (owner, nonce, json.dumps(state), store.now() + 1800))
-    return text, keyboard(nonce, choices)
+               (owner, nonce, data, store.now() + 1800))
+    buttons = keyboard(nonce, choices)
+    if step == "phone":
+        buttons.insert(0, [{"type": "request_contact", "text": "Поделиться номером из MAX"}])
+    return text, buttons
 
 
 def handle(store, db, update):
     found = identity(update)
     if not found:
         return None
-    uid, event_id, text, callback = found
+    uid, event_id, text, callback, user = found
     now = store.now()
     owner = store.owner(uid)
     kind = update["update_type"]
@@ -153,9 +188,15 @@ def handle(store, db, update):
         db.execute("DELETE FROM dialogs_draft WHERE owner=?", (owner,))
         store.revoke_route(db, owner)
         return None
-    db.execute("INSERT OR REPLACE INTO dialogs VALUES(?,?)", (owner, now + TTL))
     text = text.strip()[:500] if isinstance(text, str) else ""
     cb_id = callback.get("callback_id")
+    if (text == "/test_id" and kind == "message_created" and store.demo
+            and store.updates == "webhook" and store.test_id_collection):
+        try:
+            store.limit(db, "test_id:" + owner, 3, 3600)
+        except HTTPException:
+            return None
+        return uid, None, f"Ваш ID для списка тестового доступа: {uid}", None
     if text.startswith("/admin_bind "):
         code = os.getenv("ADMIN_PAIRING_CODE", "")
         try:
@@ -170,12 +211,27 @@ def handle(store, db, update):
                 db.execute("INSERT INTO admin(recipient,bound) VALUES(?,?)", (str(uid), now))
                 return uid, None, "Личный диалог привязан. Проверьте доставку с сервера.", None
         return uid, None, "Привязка недоступна.", None
-    if text.startswith("/admin_confirm "):
+    binding = tested_binding(db, uid)
+    if not store.can_book(uid):
+        return uid, cb_id, "Запись на посещение пока недоступна.", [[app_button("Открыть каталог", "services")]]
+    db.execute("INSERT OR REPLACE INTO dialogs VALUES(?,?)", (owner, now + TTL))
+    profile = store.profile(user) if not store.demo else {}
+    payload = callback.get("payload")
+    if isinstance(payload, str) and payload.startswith(("a1:", "c1:")):
+        message, buttons, edit = handle_action(store, db, uid, owner, payload)
+        return uid, cb_id, message, buttons, edit
+    if text == "/admin_confirm" or text.startswith("/admin_confirm "):
+        if not binding:
+            return uid, cb_id, "Откройте каталог ELENIUM.", [[app_button("Открыть каталог", "services")]]
         match = re.fullmatch(r"/admin_confirm ([0-9a-f]{16}) ([1-9][0-9]{0,8})", text)
-        bound = db.execute("SELECT 1 FROM admin WHERE recipient=? AND revoked IS NULL AND tested IS NOT NULL",
-                           (str(uid),)).fetchone()
-        ok = bound and match and store.confirm(db, match[1], int(match[2]))
+        if not match:
+            return uid, None, "Откройте карточку заявки и выберите «Подтвердить запись».", None
+        ok = store.confirm(db, match[1], int(match[2]))
         return uid, None, "Визит подтверждён." if ok else "Подтверждение недоступно.", None
+    if binding and text and not text.startswith("/") and not callback:
+        draft = admin_time(store, db, binding["id"], text)
+        if draft:
+            return uid, None, *draft
     if text == "/notifications_off":
         return uid, None, "Отключить уведомления о текущих заявках?", [[
             {"type": "callback", "text": "Отключить", "payload": "notifications_off"}]]
@@ -184,15 +240,17 @@ def handle(store, db, update):
         store.revoke_route(db, owner)
         return uid, cb_id, "Уведомления отключены.", None
     if payload == "book_in_chat" or text == "/chat":
-        response, buttons = advance(store, db, owner, uid, "/chat", False)
+        response, buttons = advance(store, db, owner, uid, "/chat", False, profile)
     elif kind == "bot_started" or text in {"/start", "/menu", "/help", "/book"}:
         response = WELCOME if text != "/help" else "Выберите услугу и отправьте заявку. Время подтверждает Елена."
+        if not store.demo and profile.get("first_name") and text != "/help":
+            response = f"{profile['first_name']}, {WELCOME[0].lower() + WELCOME[1:]}"
         if store.demo:
             response += "\nДемонстрационный режим."
         buttons = [[app_button("Открыть мини-приложение", "booking")],
                    [{"type": "callback", "text": "Записаться в чате", "payload": "book_in_chat"}]]
     elif isinstance(payload, str) or db.execute("SELECT 1 FROM dialogs_draft WHERE owner=?", (owner,)).fetchone():
-        response, buttons = advance(store, db, owner, uid, payload if isinstance(payload, str) else text, bool(callback))
+        response, buttons = advance(store, db, owner, uid, payload if isinstance(payload, str) else text, bool(callback), profile, None if store.demo else native_phone(store, update, uid))
     else:
         response, buttons = "Для записи отправьте /book.", [[app_button("Открыть мини-приложение", "home")]]
     return uid, cb_id, response, buttons

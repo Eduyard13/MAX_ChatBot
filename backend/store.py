@@ -9,12 +9,14 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+
+from .migration import migrate, migrate_contacts, seal, unseal
 
 ROOT = Path(__file__).resolve().parents[1]
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -64,6 +66,7 @@ class Booking(Schedule):
     idempotency_key: str = Field(min_length=12, max_length=80)
     notification_consent: bool = False
     contact_consent: bool = False
+    use_saved_contact: bool = False
     contact_name: str | None = Field(default=None, max_length=80)
     contact_phone: str | None = Field(default=None, max_length=30)
     contact_proof: ContactProof | None = None
@@ -71,6 +74,8 @@ class Booking(Schedule):
 
 class Change(Schedule):
     cancel: bool = False
+    action: str | None = Field(default=None, pattern="^(accept|request_other)$")
+    version: int | None = Field(default=None, ge=1)
 
 
 SCHEMA = """
@@ -106,7 +111,7 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE TABLE IF NOT EXISTS dialogs_draft (
  owner TEXT PRIMARY KEY, nonce TEXT NOT NULL, data TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS due_jobs ON outbox(status,due);
-PRAGMA user_version=1;
+
 """
 
 
@@ -138,8 +143,25 @@ class Store:
             raise ValueError("Notification delivery requires MAX webhook")
         if (self.client_enabled or self.reminders) and not self.cipher:
             raise ValueError("Notification delivery requires CLIENT_ROUTING_KEY")
-        if not self.demo and not (self.admin_enabled and flag("LIVE_CONTACTS_ENABLED")):
-            raise ValueError("Live contacts require explicit authorization and admin delivery")
+        contact_key = os.getenv("CONTACT_ENCRYPTION_KEY", "")
+        self.contacts_cipher = Fernet(contact_key.encode()) if contact_key else None
+        self.horizon = int(os.getenv("LIVE_BOOKING_HORIZON_DAYS", "30"))
+        self.retention = int(os.getenv("LIVE_RETENTION_DAYS", "60"))
+        if not 1 <= self.horizon < self.retention <= 365:
+            raise ValueError("Invalid live horizon or retention")
+        self.production = bool(not self.demo and self.admin_enabled and self.contacts_cipher
+                               and flag("LIVE_CONTACTS_ENABLED") and flag("LIVE_INFRASTRUCTURE_APPROVED"))
+        self.avatar_hosts = {value.strip().lower() for value in os.getenv("MAX_AVATAR_HOSTS", "").split(",")
+                             if re.fullmatch(r"[a-z0-9.-]+", value.strip().lower())}
+        test_accounts = os.getenv("TEST_MAX_USER_IDS", "").strip()
+        self.test_id_collection = test_accounts == "collect"
+        self.test_accounts = {int(value) for value in test_accounts.split(",")
+                              if value.strip().isascii() and value.strip().isdecimal()}
+
+    def can_book(self, uid=None):
+        if self.demo:
+            return self.updates == "off" or uid in self.test_accounts
+        return bool(self.production and uid)
 
     def now(self):
         return int(self.clock())
@@ -162,10 +184,9 @@ class Store:
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
-            columns = {row["name"] for row in db.execute("PRAGMA table_info(bookings)")}
-            if "contact_verified" not in columns:
-                db.execute("ALTER TABLE bookings ADD COLUMN contact_verified INTEGER NOT NULL DEFAULT 0")
-            db.execute("PRAGMA user_version=2")
+        with self.connect(write=True) as db:
+            migrate(db)
+            migrate_contacts(db, self.contacts_cipher)
             if not self.secret:
                 db.execute("CREATE TABLE IF NOT EXISTS local_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
                 db.execute("INSERT OR IGNORE INTO local_settings VALUES('demo_session_secret',?)",
@@ -179,7 +200,7 @@ class Store:
         return self.digest("max", uid)
 
     def clean(self, db):
-        for table in ("bookings", "sessions", "seen", "dialogs", "routes", "dialogs_draft", "pairs_limit"):
+        for table in ("bookings", "sessions", "seen", "dialogs", "routes", "dialogs_draft", "pairs_limit", "profile_contacts", "admin_drafts"):
             db.execute(f"DELETE FROM {table} WHERE expires<=?", (self.now(),))
 
     def limit(self, db, scope, count, duration):
@@ -196,7 +217,7 @@ class Store:
         if not self.token:
             fail(503, "max_off", "Подключение MAX ещё не настроено.")
         try:
-            pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True, max_num_fields=25)
+            pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True, max_num_fields=25, errors="strict")
             values = dict(pairs)
             if len(values) != len(pairs) or re.search(r"%(?![0-9a-fA-F]{2})", raw):
                 raise ValueError
@@ -204,13 +225,68 @@ class Store:
             payload = "\n".join(f"{key}={value}" for key, value in sorted(values.items()))
             secret = hmac.digest(b"WebAppData", self.token.encode(), "sha256")
             expected = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
-            uid = json.loads(values["user"])["id"]
+            user = json.loads(values["user"])
+            uid = user["id"]
             age = self.now() - int(values["auth_date"])
-            if type(uid) is not int or uid <= 0 or not -30 <= age <= 600 or not hmac.compare_digest(expected, signature):
+            if type(uid) is not int or uid <= 0 or not -30 <= age <= 600 or not hmac.compare_digest(expected.encode(), signature.encode()):
                 raise ValueError
-            return uid, signature
+            return uid, signature, self.profile(user) | {"avatar_url": self.avatar_url(user.get("photo_url"))}
         except (ValueError, KeyError, TypeError):
             fail(401, "invalid_max", "Не удалось проверить вход через MAX.")
+
+    def avatar_url(self, value):
+        if not isinstance(value, str) or not 1 <= len(value) <= 2048:
+            return None
+        if any(ord(char) <= 32 or ord(char) == 127 for char in value) or "\\" in value:
+            return None
+        try:
+            url = urlsplit(value)
+            host = url.hostname or ""
+            allowed = host == "max.ru" or host.endswith(".max.ru") or host in self.avatar_hosts
+            if (url.scheme == "https" and allowed and url.username is None and url.password is None
+                    and url.port in (None, 443) and url.path.startswith("/") and not url.fragment):
+                return value
+        except ValueError:
+            pass
+        return None
+
+    @staticmethod
+    def profile(user):
+        def clean(field):
+            value = user.get(field)
+            return " ".join(value.split())[:80] if isinstance(value, str) else ""
+        first, last = clean("first_name"), clean("last_name")
+        name = " ".join(filter(None, (first, last))) or clean("name")
+        return {"display_name": name[:80], "first_name": first, "last_name": last}
+
+    def contact_status(self, db, owner):
+        row = db.execute("SELECT payload FROM profile_contacts WHERE owner=? AND expires>?",
+                         (owner, self.now())).fetchone()
+        contact = unseal(self.contacts_cipher, row["payload"]) if row else None
+        return {"masked": "••• " + contact["phone"][-4:], "verified": contact["verified"]} if contact else None
+
+    def save_contact(self, db, owner, phone, verified):
+        db.execute("INSERT OR REPLACE INTO profile_contacts VALUES(?,?,?)",
+                   (owner, seal(self.contacts_cipher, {"phone": phone, "verified": verified}),
+                    self.now() + self.retention * 86400))
+
+    def remove_contact(self, db, owner):
+        db.execute("DELETE FROM profile_contacts WHERE owner=?", (owner,))
+        db.execute("""DELETE FROM booking_contacts WHERE booking IN
+                      (SELECT id FROM bookings WHERE owner=? AND mode='live')""", (owner,))
+
+    def verify_phone(self, raw, proof, uid):
+        phone = re.sub(r"[ ()-]", "", raw or "")
+        if not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
+            fail(422, "invalid_contact", "Укажите телефон в международном формате.")
+        if proof:
+            fields = f"authDate={proof.authDate}\nphone={phone[1:]}\nuserId={uid}"
+            expected = hmac.new(self.token.encode(), fields.encode(), hashlib.sha256).hexdigest()
+            if not (proof.authDate.isascii() and proof.authDate.isdecimal()
+                    and -30 <= self.now() - int(proof.authDate) <= 600
+                    and hmac.compare_digest(expected.encode(), proof.hash.encode())):
+                fail(422, "invalid_contact_proof", "Не удалось проверить номер MAX. Введите его вручную.")
+        return phone, proof is not None
 
     def session(self, db, owner, kind):
         token = secrets.token_urlsafe(32)
@@ -228,6 +304,8 @@ class Store:
                 raise ValueError
             now = datetime.fromtimestamp(self.now(), MOSCOW)
             if dt <= now or dt.timestamp() >= expires - 3600:
+                raise ValueError
+            if not self.demo and dt.date() > now.date() + timedelta(days=self.horizon):
                 raise ValueError
             if self.demo and (form.requested_time not in SLOTS or dt.date() > now.date() + timedelta(days=6)):
                 raise ValueError
@@ -251,8 +329,10 @@ class Store:
             status, error = "skipped", "too_close"
         self.enqueue(db, bid, "client_reminder", revision, due, status, error=error)
 
-    def create(self, db, owner, form, source, uid=None):
+    def create(self, db, owner, form, source, uid=None, profile=None, trusted_phone=None):
         now = self.now()
+        if not self.can_book(uid):
+            fail(403, "booking_unavailable", "Запись на посещение пока недоступна.")
         service = SERVICES.get(form.service_id)
         if not service:
             fail(422, "unknown_service", "Выберите услугу из каталога.")
@@ -264,31 +344,37 @@ class Store:
                 fail(409, "idempotency_conflict", "Данные повторной заявки отличаются.")
             return existing
         bid = secrets.token_hex(8)
-        expires = now + TTL
+        expires = now + (TTL if self.demo else self.retention * 86400)
         visit = self.schedule(form, expires)
         binding = db.execute("SELECT * FROM admin WHERE revoked IS NULL").fetchone()
         verified = False
         if self.demo:
-            if form.contact_proof or form.contact_name is not None or form.contact_phone is not None or form.contact_consent:
+            if form.use_saved_contact or form.contact_proof or form.contact_name is not None or form.contact_phone is not None or form.contact_consent:
                 fail(422, "demo_contacts", "В демо используются только тестовые контакты.")
             name, phone = "Тестовый клиент", "Демонстрационный контакт — без реального номера"
         else:
             if not uid or not binding or not binding["tested"]:
                 fail(503, "live_unconfigured", "Приём заявок временно недоступен.")
-            name = " ".join((form.contact_name or "").split())
-            raw = form.contact_phone or ""
-            phone = re.sub(r"[ ()-]", "", raw)
-            if not form.contact_consent or not name or not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
-                fail(422, "invalid_contact", "Укажите имя и телефон в международном формате и подтвердите согласие.")
-            if form.contact_proof:
-                proof = form.contact_proof
-                fields = f"authDate={proof.authDate}\nphone={phone[1:]}\nuserId={uid}"
-                expected = hmac.new(self.token.encode(), fields.encode(), hashlib.sha256).hexdigest()
-                verified = (proof.authDate.isascii() and proof.authDate.isdecimal()
-                            and -30 <= now - int(proof.authDate) <= 600
-                            and hmac.compare_digest(expected.encode(), proof.hash.encode()))
-                if not verified:
-                    fail(422, "invalid_contact_proof", "Не удалось проверить номер MAX. Введите его вручную.")
+            name = " ".join((form.contact_name or (profile or {}).get("display_name", "")).split())[:80]
+            if not form.contact_consent or not name:
+                fail(422, "invalid_contact", "Укажите имя и подтвердите согласие на передачу контакта.")
+            if form.use_saved_contact:
+                if form.contact_phone or form.contact_proof:
+                    fail(422, "invalid_contact", "Выберите один способ указать телефон.")
+                saved = db.execute("SELECT payload FROM profile_contacts WHERE owner=? AND expires>?",
+                                   (owner, now)).fetchone()
+                contact = unseal(self.contacts_cipher, saved["payload"]) if saved else None
+                if not contact:
+                    fail(422, "invalid_contact", "Введите номер телефона.")
+                phone, verified = contact["phone"], contact["verified"]
+            else:
+                phone, verified = self.verify_phone(form.contact_phone, form.contact_proof, uid)
+                verified = verified or bool(source == "bot" and trusted_phone == phone)
+            contact = {"name": name, "phone": phone, "uid": uid,
+                       "profile_name": (profile or {}).get("display_name", "")}
+            db_contact = seal(self.contacts_cipher, contact)
+            self.save_contact(db, owner, phone, verified)
+            name, phone = "", ""
         self.limit(db, f"booking:{owner}", 8, 86400)
         if self.admin_enabled:
             self.limit(db, f"delivery:{self.mode}", 20, 3600)
@@ -298,6 +384,8 @@ class Store:
                    (bid, owner, self.mode, service["id"], service["name"], service["display_price"], visit,
                     "requested", 1, form.idempotency_key, fingerprint, source, now, expires,
                     name, phone, now if not self.demo else None, 1 if not self.demo else None, verified))
+        if not self.demo:
+            db.execute("INSERT INTO booking_contacts VALUES(?,?)", (bid, db_contact))
         admin_status = "queued" if self.admin_enabled and binding and binding["tested"] else (
             "unconfigured" if self.admin_enabled else "disabled")
         self.enqueue(db, bid, "new_booking", 0, now, admin_status, binding["id"] if binding else None)
@@ -318,49 +406,110 @@ class Store:
             fail(404, "not_found", "Заявка не найдена.")
         return row
 
-    def change(self, db, row, form):
-        if row["status"] == "cancelled" or (row["requested_at"] and row["requested_at"] <= self.now()):
-            fail(409, "inactive", "Эту заявку уже нельзя изменить.")
-        if form.cancel:
-            db.execute("UPDATE bookings SET status='cancelled' WHERE id=?", (row["id"],))
-            db.execute("DELETE FROM routes WHERE booking=?", (row["id"],))
-        else:
-            visit = self.schedule(form, row["expires"])
-            if visit == row["requested_at"]:
-                return row
-            db.execute("UPDATE bookings SET requested_at=?, status='requested', revision=revision+1 WHERE id=?",
-                       (visit, row["id"]))
-            route = db.execute("SELECT 1 FROM routes WHERE booking=?", (row["id"],)).fetchone()
-            self.reminder(db, row["id"], row["revision"] + 1, visit, route)
+    @staticmethod
+    def version(row):
+        return row["action_version"] or row["revision"]
+
+    def transition(self, db, row, action, version, visit=None):
+        now = self.now()
+        if self.version(row) != version:
+            fail(409, "stale", "Заявка уже изменилась. Откройте актуальную карточку.")
+        allowed = {
+            "confirm": ("requested",), "propose": ("requested", "confirmed"),
+            "accept": ("proposed",), "request_other": ("proposed",),
+            "reject": ("requested", "proposed"), "admin_cancel": ("confirmed",),
+            "move": ("requested", "proposed", "confirmed"),
+            "cancel": ("requested", "proposed", "confirmed"),
+        }
+        if row["status"] not in allowed[action] or row["expires"] <= now:
+            fail(409, "inactive", "Это действие больше недоступно.")
+        old_visit = row["requested_at"]
+        if old_visit and old_visit <= now and action not in {"move", "propose", "request_other"}:
+            fail(409, "past", "Выбранное время уже прошло.")
+        status = {
+            "confirm": "confirmed", "accept": "confirmed", "propose": "proposed",
+            "request_other": "requested", "move": "requested", "reject": "rejected",
+            "cancel": "cancelled", "admin_cancel": "cancelled",
+        }[action]
+        if action in {"confirm", "accept"}:
+            if not old_visit or old_visit <= now:
+                fail(409, "time_required", "Сначала согласуйте конкретное будущее время.")
+            if SERVICES.get(row["service_id"], {}).get("specialist_id") and db.execute(
+                """SELECT 1 FROM bookings WHERE id!=? AND mode=? AND status='confirmed'
+                   AND expires>? AND requested_at=? AND service_id IN ({})""".format(
+                    ",".join("?" for _ in SERVICES)),
+                (row["id"], self.mode, now, old_visit,
+                 *(key if item["specialist_id"] == SERVICES[row["service_id"]]["specialist_id"] else ""
+                   for key, item in SERVICES.items())),
+            ).fetchone():
+                fail(409, "occupied", "На это время уже подтверждён визит. Предложите другое время.")
+        changes_schedule = action in {"move", "propose", "request_other"}
+        new_visit = None if action == "request_other" else visit if changes_schedule else old_visit
+        if action == "propose" and (visit is None or visit <= now or visit >= row["expires"] - 3600):
+            fail(422, "invalid_schedule", "Укажите допустимое будущее время по Москве.")
+        revision = row["revision"] + int(changes_schedule)
+        version += 1
+        db.execute("""UPDATE bookings SET status=?,requested_at=?,revision=?,action_version=?,previous_visit=?
+                      WHERE id=?""", (status, new_visit, revision, version, old_visit, row["id"]))
+        terminal = status in {"cancelled", "rejected"}
         db.execute("""UPDATE outbox SET status='superseded' WHERE booking=? AND status='queued'
-                      AND kind!='new_booking' AND (? OR kind IN ('client_reminder','client_confirmed')
-                      AND revision<=?)""", (row["id"], form.cancel, row["revision"]))
+                      AND (kind NOT IN ('new_booking','client_received','client_reminder')
+                        OR ? OR (kind='client_reminder' AND ?))""",
+                   (row["id"], terminal, changes_schedule))
+        route = db.execute("SELECT 1 FROM routes WHERE booking=? AND expires>?", (row["id"], now)).fetchone()
+        if changes_schedule and status != "proposed":
+            self.reminder(db, row["id"], revision, new_visit, route)
+        if action == "accept":
+            self.reminder(db, row["id"], revision, new_visit, route)
+        binding = db.execute("SELECT id FROM admin WHERE revoked IS NULL AND tested IS NOT NULL").fetchone()
+        if binding and self.admin_enabled:
+            kind = "admin_client_cancel" if action == "cancel" else ("admin_cancel" if action == "admin_cancel" else "admin_" + action)
+            self.enqueue(db, row["id"], kind, version, now, "queued", binding["id"])
+        client_kind = {
+            "confirm": "client_confirmed", "accept": "client_confirmed", "propose": "client_proposed",
+            "request_other": "client_request_other", "move": "client_move", "reject": "client_rejected",
+            "cancel": "client_cancelled", "admin_cancel": "client_cancelled",
+        }[action]
+        self.enqueue(db, row["id"], client_kind, version, now,
+                     "queued" if route and self.client_enabled else "disabled")
         return self.find(db, row["owner"], row["id"])
+
+    def change(self, db, row, form):
+        if form.version is None and not self.demo:
+            fail(409, "stale", "Обновите заявку перед изменением.")
+        version = form.version or self.version(row)
+        if form.cancel or form.action:
+            return self.transition(db, row, "cancel" if form.cancel else form.action, version)
+        visit = self.schedule(form, row["expires"])
+        if visit == row["requested_at"] and row["status"] == "requested" and version == self.version(row):
+            return row
+        return self.transition(db, row, "move", version, visit)
 
     def revoke_route(self, db, owner):
         clause = "SELECT id FROM bookings WHERE owner=? AND mode=?"
         args = (owner, self.mode)
         db.execute(f"DELETE FROM routes WHERE booking IN ({clause})", args)
         db.execute(f"""UPDATE outbox SET status='superseded' WHERE booking IN ({clause})
-                      AND kind!='new_booking' AND status='queued'""", args)
+                      AND kind LIKE 'client_%' AND status='queued'""", args)
 
     def confirm(self, db, bid, revision):
-        now = self.now()
-        changed = db.execute("""UPDATE bookings SET status='confirmed' WHERE id=? AND mode=? AND revision=?
-                               AND expires>? AND requested_at>? AND status='requested'""",
-                             (bid, self.mode, revision, now, now))
-        if not changed.rowcount:
+        row = db.execute("SELECT * FROM bookings WHERE id=? AND mode=? AND expires>?",
+                         (bid, self.mode, self.now())).fetchone()
+        if not row or row["revision"] != revision or row["action_version"] is not None:
             return False
-        route = db.execute("SELECT 1 FROM routes WHERE booking=?", (bid,)).fetchone()
-        self.enqueue(db, bid, "client_confirmed", revision, now,
-                     "queued" if route and self.client_enabled else "disabled")
+        try:
+            self.transition(db, row, "confirm", self.version(row))
+        except HTTPException:
+            return False
         return True
 
     def public(self, db, row):
-        job = db.execute("""SELECT status FROM outbox WHERE booking=? AND kind='client_received'""",
+        job = db.execute("""SELECT status FROM outbox WHERE booking=? AND kind LIKE 'client_%'
+                            AND kind!='client_reminder' ORDER BY id DESC LIMIT 1""",
                          (row["id"],)).fetchone()
         route = db.execute("SELECT 1 FROM routes WHERE booking=?", (row["id"],)).fetchone()
         return {key: row[key] for key in ("id", "status", "service_id", "service_name", "price", "revision")} | {
             "requested_at": datetime.fromtimestamp(row["requested_at"], MOSCOW).isoformat() if row["requested_at"] else None,
             "notifications": job["status"] if route and job else "unavailable",
+            "version": self.version(row),
         }

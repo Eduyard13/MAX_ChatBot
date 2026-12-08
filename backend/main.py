@@ -14,8 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
 from . import bot
+from .migration import seal, unseal
 from .max_api import MaxAPI, dispatch
-from .store import CATALOG, MEDIA, MOSCOW, ROOT, SERVICES, SLOTS, STUDIO, Booking, Change, Store, fail
+from .store import CATALOG, MEDIA, MOSCOW, ROOT, SERVICES, SLOTS, STUDIO, Booking, Change, ContactProof, Store, fail
 
 COOKIE = "elenium_session"
 LOG = logging.getLogger("elenium")
@@ -91,18 +92,36 @@ def create_app(store=None, api=None):
     async def validation_error(_, exc):
         return error(422, "validation", "Проверьте заполненные поля.")
 
+    def identity(db, digest):
+        row = db.execute("SELECT profile FROM verified_sessions WHERE token=?", (digest,)).fetchone()
+        return unseal(state.contacts_cipher, row["profile"]) if row else None
+
     def who(db, request):
         token = request.cookies.get(COOKIE, "")
         digest = state.digest("session", token)
         session = db.execute("SELECT * FROM sessions WHERE token=? AND expires>?", (digest, state.now())).fetchone()
         if not session:
             fail(401, "session", "Откройте приложение заново.")
-        identity = identities.get(digest)
-        uid = identity[0] if identity and identity[1] > state.now() else None
+        if not state.demo:
+            proof = request.headers.get("x-elenium-session", "")
+            verified = identity(db, digest)
+            if (not state.production or not verified or not hmac.compare_digest(
+                    state.digest("browser", token).encode(), proof.encode())):
+                fail(401, "session", "Подключите аккаунт через приложение в MAX.")
+            return session["owner"], verified["uid"]
+        current = identities.get(digest)
+        uid = current[0] if current and current[1] > state.now() else None
+        if not state.can_book(uid):
+            fail(401, "session", "Откройте приложение заново.")
         return session["owner"], uid
 
-    def session_response(token):
-        response = JSONResponse({"authenticated": True})
+    def session_response(token, profile=None, owner=None):
+        data = {"authenticated": True}
+        if profile is not None:
+            data.update(profile=profile, access=state.digest("browser", token))
+        if owner is not None:
+            data["favorites_scope"] = state.digest("favorites", owner)
+        response = JSONResponse(data)
         response.set_cookie(COOKIE, token, max_age=86400, httponly=True,
                             secure=bool(state.origin), samesite="lax")
         return response
@@ -118,7 +137,9 @@ def create_app(store=None, api=None):
 
     @app.get("/api/config")
     def config():
-        return {"demo": state.demo, "client_notifications": state.client_enabled, "timezone": str(MOSCOW)}
+        return {"demo": state.demo, "client_notifications": state.client_enabled, "timezone": str(MOSCOW),
+                "booking_enabled": state.production or state.demo and state.updates == "off",
+                "horizon": 6 if state.demo else state.horizon}
 
     @app.get("/api/catalog")
     def catalog():
@@ -135,8 +156,8 @@ def create_app(store=None, api=None):
 
     @app.post("/api/auth/demo")
     async def demo(request: Request):
-        if not state.demo:
-            fail(404, "demo_off", "Демонстрационный режим выключен.")
+        if not state.demo or state.updates != "off":
+            fail(404, "booking_unavailable", "Запись на посещение пока недоступна.")
         with state.connect(True) as db:
             try:
                 who(db, request)
@@ -149,32 +170,73 @@ def create_app(store=None, api=None):
     async def max_session(payload: Init, request: Request):
         with state.connect(True) as db:
             state.limit(db, "auth:" + state.digest("ip", request.client.host), 50, 600)
-        uid, signature = state.validate_init(payload.init_data)
+        uid, signature, profile = state.validate_init(payload.init_data)
+        if not state.can_book(uid):
+            fail(403, "booking_unavailable", "Запись на посещение пока недоступна.")
         with state.connect(True) as db:
             owner = state.owner(uid)
-            try:
-                existing, existing_uid = who(db, request)
-            except HTTPException:
-                existing, existing_uid = None, None
-            if existing == owner and existing_uid == uid:
-                return {"authenticated": True}
-            if not db.execute("INSERT OR IGNORE INTO seen VALUES(?,?)",
-                              (state.digest("init", signature), state.now() + 660)).rowcount:
+            cookie = request.cookies.get(COOKIE, "")
+            digest = state.digest("session", cookie)
+            launch = state.digest("init", signature)
+            session = db.execute("SELECT owner FROM sessions WHERE token=? AND expires>?",
+                                 (digest, state.now())).fetchone()
+            if session and session["owner"] == owner:
+                if state.demo and identities.get(digest, (None,))[0] == uid:
+                    return session_response(cookie, owner=owner)
+                same_launch = db.execute("SELECT 1 FROM verified_sessions WHERE token=? AND launch=?",
+                                         (digest, launch)).fetchone()
+                if same_launch:
+                    return session_response(cookie, profile | {"contact": state.contact_status(db, owner)}, owner)
+            if not db.execute("INSERT OR IGNORE INTO seen VALUES(?,?)", (launch, state.now() + 660)).rowcount:
                 fail(409, "replay", "Закройте и заново откройте приложение в MAX.")
+            db.execute("DELETE FROM sessions WHERE token=?", (digest,))
+            identities.pop(digest, None)
             token = state.session(db, owner, "max")
+            digest = state.digest("session", token)
+            if not state.demo:
+                # The signed CDN URL is only used for this launch and stays out of SQLite.
+                session_profile = {key: value for key, value in profile.items() if key != "avatar_url"}
+                db.execute("INSERT INTO verified_sessions VALUES(?,?,?)",
+                           (digest, seal(state.contacts_cipher, session_profile | {"uid": uid}), launch))
+                return session_response(token, profile | {"contact": state.contact_status(db, owner)}, owner)
             for key, value in list(identities.items()):
                 if value[1] <= state.now():
                     identities.pop(key, None)
-            identities[state.digest("session", token)] = (uid, state.now() + 86400)
-            return session_response(token)
+            identities[digest] = (uid, state.now() + 86400)
+            return session_response(token, owner=owner)
+
+    class ContactUpdate(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        phone: str = Field(max_length=30)
+        proof: ContactProof | None = None
+
+    @app.post("/api/profile/contact")
+    async def contact_update(payload: ContactUpdate, request: Request):
+        async with lock:
+            with state.connect(True) as db:
+                owner, uid = who(db, request)
+                if state.demo:
+                    fail(404, "unavailable", "Изменение контакта недоступно.")
+                state.limit(db, "profile:" + owner, 12, 3600)
+                phone, verified = state.verify_phone(payload.phone, payload.proof, uid)
+                state.save_contact(db, owner, phone, verified)
+                return {"contact": state.contact_status(db, owner)}
+
+    @app.post("/api/profile/contact/remove")
+    async def contact_remove(request: Request):
+        async with lock:
+            with state.connect(True) as db:
+                owner, _ = who(db, request)
+                state.remove_contact(db, owner)
+        return {"contact": None}
 
     @app.get("/api/availability")
     def availability(date: Annotated[date, Query()], service_id: str):
         if service_id not in SERVICES:
             fail(422, "unknown_service", "Выберите услугу.")
         now = datetime.fromtimestamp(state.now(), MOSCOW)
-        if date < now.date() or date > now.date() + timedelta(days=6):
-            fail(422, "invalid_date", "Выберите дату в течение ближайших семи дней.")
+        if date < now.date() or date > now.date() + timedelta(days=6 if state.demo else state.horizon):
+            fail(422, "invalid_date", "Выберите дату в пределах доступного периода записи.")
         times = [slot for slot in SLOTS if date > now.date() or slot > now.strftime("%H:%M")]
         return {"demo": state.demo, "times": times if state.demo else []}
 
@@ -183,7 +245,8 @@ def create_app(store=None, api=None):
         async with lock:
             with state.connect(True) as db:
                 owner, uid = who(db, request)
-                return state.public(db, state.create(db, owner, payload, "mini_app", uid))
+                profile = identity(db, state.digest("session", request.cookies.get(COOKIE, "")))
+                return state.public(db, state.create(db, owner, payload, "mini_app", uid, profile))
 
     @app.get("/api/bookings")
     def bookings(request: Request):
@@ -229,8 +292,12 @@ def create_app(store=None, api=None):
             with state.connect(True) as db:
                 result = bot.handle(state, db, update)
         if result and api:
-            uid, callback_id, text, buttons = result
-            if callback_id:
+            uid, callback_id, text, buttons, *edit = result
+            if callback_id and text and edit and edit[0]:
+                if await api.ack(callback_id, text, buttons):
+                    return {"ok": True}
+                LOG.warning("MAX callback card update failed")
+            elif callback_id:
                 await api.ack(callback_id)
             if text:
                 await api.send(uid, text, buttons)
@@ -244,7 +311,10 @@ def create_app(store=None, api=None):
     def frontend(path: str):
         if path not in {"", "home", "services", "booking", "profile"} or not (dist / "index.html").is_file():
             fail(404, "not_found", "Страница не найдена.")
-        return FileResponse(dist / "index.html")
+        avatar_sources = " ".join(f"https://{host}" for host in sorted(state.avatar_hosts))
+        return FileResponse(dist / "index.html", headers={
+            "Content-Security-Policy": f"img-src 'self' https://max.ru https://*.max.ru {avatar_sources}".rstrip(),
+        })
 
     return app
 

@@ -735,3 +735,18 @@ nav button[aria-current] svg {
     radial-gradient(ellipse at 106% 52%, #d5ae8d 10%, #fff5e7 17%, #c9a88a 20%, #f0dcc9 28%, transparent 43%),
     linear-gradient(112deg, #e9d9c8, #c1a386);
 }
+.profile-initials {
+  display: grid;
+  place-items: center;
+  flex: 0 0 70px;
+  height: 70px;
+  border-radius: 50%;
+  background: #e6d8ca;
+  color: #5c3f2b;
+  font: 600 26px Georgia, serif;
+}
+.profile-avatar {
+  height: 70px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
