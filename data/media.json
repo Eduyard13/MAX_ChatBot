@@ -1,0 +1,237 @@
+{
+  "photos": [
+    {
+      "id": "photo-01",
+      "path": "assets/photos/01-2025-08-04-07.54.50-538ba972.jpeg",
+      "original_filename": "2025-08-04-07.54.50-538ba972.jpeg",
+      "width": 1280,
+      "height": 960,
+      "source": "home archive",
+      "sha256_source": "63e1ec63ea913fa8a6daf973c22e516fc17c09415afdb858cba6fffe0a10e917",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-02",
+      "path": "assets/photos/02-photo_2025-11-24_11-49-38-4-2deb2c2b.jpeg",
+      "original_filename": "photo_2025-11-24_11-49-38-4-2deb2c2b.jpeg",
+      "width": 300,
+      "height": 300,
+      "source": "home archive",
+      "sha256_source": "6a52def68f3907adcae675462d492eb7f352b8ae5938f58a0f61c16cbdfd0fc5",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-03",
+      "path": "assets/photos/03-2025-08-04-07.54.42-318a8519.jpeg",
+      "original_filename": "2025-08-04-07.54.42-318a8519.jpeg",
+      "width": 926,
+      "height": 1280,
+      "source": "home archive",
+      "sha256_source": "3d78902f99e01d53dbb67ac5f09b9a73fd8c7dd8980c0a65f44bfe65ae29720c",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-04",
+      "path": "assets/photos/04-photo_2025-11-24_11-49-38-7-3dea6049.jpeg",
+      "original_filename": "photo_2025-11-24_11-49-38-7-3dea6049.jpeg",
+      "width": 300,
+      "height": 300,
+      "source": "home archive",
+      "sha256_source": "15e577b1f3c2e66bcbc12968b548303e39ac02b29d5067fa4b51b21cc015c570",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-05",
+      "path": "assets/photos/05-2025-08-04-07.54.24-f53f66b4.jpeg",
+      "original_filename": "2025-08-04-07.54.24-f53f66b4.jpeg",
+      "width": 985,
+      "height": 1280,
+      "source": "home archive",
+      "sha256_source": "867116d2a52391867e355bf2384753f5d370796f357ab379e32ed9abc1eb4088",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-06",
+      "path": "assets/photos/06-photo_2025-11-24_11-57-50-3-b5c86b0f.jpeg",
+      "original_filename": "photo_2025-11-24_11-57-50-3-b5c86b0f.jpeg",
+      "width": 300,
+      "height": 300,
+      "source": "home archive",
+      "sha256_source": "94d218be05c09a6889061745b8334c5e712a2175223ad7c36f48956195ac878b",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-07",
+      "path": "assets/photos/07-whatsapp-image-2025-08-06-at-12.40.49-9aece7fd.jpeg",
+      "original_filename": "whatsapp-image-2025-08-06-at-12.40.49-9aece7fd.jpeg",
+      "width": 734,
+      "height": 1097,
+      "source": "home archive",
+      "sha256_source": "f0095b48583044409ec5f682b21394130fe0c099eef5c61064195b8333907961",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-08",
+      "path": "assets/photos/08-photo_2025-11-24_11-49-38-c545137a.jpeg",
+      "original_filename": "photo_2025-11-24_11-49-38-c545137a.jpeg",
+      "width": 300,
+      "height": 300,
+      "source": "home archive",
+      "sha256_source": "d271248e5a96554dde4a0240f19bb49ba02618cae95d3b893dd2894ed68511d8",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-09",
+      "path": "assets/photos/09-2025-08-04-07.54.31-e904d0d3.jpeg",
+      "original_filename": "2025-08-04-07.54.31-e904d0d3.jpeg",
+      "width": 1280,
+      "height": 1280,
+      "source": "home archive",
+      "sha256_source": "860e245481c49254b4f5be308fd450510b4a2959a9cb11ca737cabed10cec65e",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-10",
+      "path": "assets/photos/10-2025-08-04-07.55.00-26383838.jpeg",
+      "original_filename": "2025-08-04-07.55.00-26383838.jpeg",
+      "width": 734,
+      "height": 892,
+      "source": "home archive",
+      "sha256_source": "d8e8775cb41498ee8548620a9eb6c52e5d32ab9fa5bc0507e44671d1bc78a532",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-11",
+      "path": "assets/photos/11-3f1db59b-7799-4844-9a5a-c1607ce1de08-bd38ffad.jpeg",
+      "original_filename": "3f1db59b-7799-4844-9a5a-c1607ce1de08-bd38ffad.jpeg",
+      "width": 300,
+      "height": 300,
+      "source": "home archive",
+      "sha256_source": "9c87156c288951bb02c78935c684ea6b0107ad66de52fbfe0e5d78af564bad80",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-12",
+      "path": "assets/photos/12-photo_2025-11-24_11-57-49-65446ff8.jpeg",
+      "original_filename": "photo_2025-11-24_11-57-49-65446ff8.jpeg",
+      "width": 300,
+      "height": 300,
+      "source": "home archive",
+      "sha256_source": "19a27d466a93c667cd54fbdb5e708bef8ea183852ac90bc2faa723807989d1c3",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-13",
+      "path": "assets/photos/13-2025-08-04-07.54.16-362454bb.jpeg",
+      "original_filename": "2025-08-04-07.54.16-362454bb.jpeg",
+      "width": 960,
+      "height": 1280,
+      "source": "home archive",
+      "sha256_source": "36c9e00082f3234d4e18f63cf550971195e01903a99f1a9b97cd1094b2cfebf5",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-14",
+      "path": "assets/photos/14-2025-08-04-07.53.56-4e3d605c.jpeg",
+      "original_filename": "2025-08-04-07.53.56-4e3d605c.jpeg",
+      "width": 828,
+      "height": 1165,
+      "source": "home archive",
+      "sha256_source": "04b74c37a95945e5babdc925c001fa2b355aa82e64830707b0495a1b595b0651",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-15",
+      "path": "assets/photos/15-whatsapp-image-2025-08-06-at-12.40.49-1-6cfa1d7c.jpeg",
+      "original_filename": "whatsapp-image-2025-08-06-at-12.40.49-1-6cfa1d7c.jpeg",
+      "width": 664,
+      "height": 924,
+      "source": "home archive",
+      "sha256_source": "b8baec975b17f524f8a6504f0226bc314199c18a65c7658545c3c7b645579aa2",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-16",
+      "path": "assets/photos/16-2025-08-04-07.53.50-fcb4c269.jpeg",
+      "original_filename": "2025-08-04-07.53.50-fcb4c269.jpeg",
+      "width": 1269,
+      "height": 1280,
+      "source": "home archive",
+      "sha256_source": "d42b7d142c679a955c19578c4076316bc6d863a70267222712a7c41f54519db6",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-17",
+      "path": "assets/photos/17-photo_2025-11-24_11-57-49-2-1a4a52b7.jpeg",
+      "original_filename": "photo_2025-11-24_11-57-49-2-1a4a52b7.jpeg",
+      "width": 300,
+      "height": 300,
+      "source": "home archive",
+      "sha256_source": "32eb7dc33e7a4730e36d0b5871e06fd7276452196534bc05874696506abe5e42",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-18",
+      "path": "assets/photos/18-f6a52a36-17c1-423d-a7a0-1559a01521e7-5b78abdf.jpeg",
+      "original_filename": "f6a52a36-17c1-423d-a7a0-1559a01521e7-5b78abdf.jpeg",
+      "width": 300,
+      "height": 300,
+      "source": "home archive",
+      "sha256_source": "77126e30b92e20a469d1effa6ea4226d6fe2c293207f57423f70d605bddc1de7",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-19",
+      "path": "assets/photos/19-2025-08-04-07.53.37-01f0afb0.jpeg",
+      "original_filename": "2025-08-04-07.53.37-01f0afb0.jpeg",
+      "width": 720,
+      "height": 1280,
+      "source": "home archive",
+      "sha256_source": "9969bc4691c4927d78314d9f9f5fce9d84d803ed5313545099ecc1300fafce07",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    },
+    {
+      "id": "photo-20",
+      "path": "assets/photos/20-whatsapp-image-2025-08-06-at-12.37.02-fab2161d.jpeg",
+      "original_filename": "whatsapp-image-2025-08-06-at-12.37.02-fab2161d.jpeg",
+      "width": 960,
+      "height": 1280,
+      "source": "home archive",
+      "sha256_source": "eaf13cabb2f5723bb791666db56773c037ceb1178b124e03d132be55d40fd414",
+      "role": "portfolio",
+      "publication_note": "Проверить право использования перед публичным размещением; не подписывать именем мастера или точной техникой без подтверждения."
+    }
+  ],
+  "home_hero_candidates": [
+    "photo-03",
+    "photo-13",
+    "photo-05"
+  ],
+  "category_visuals": {
+    "cuts": "photo-10",
+    "color": "photo-02",
+    "complex": "photo-03",
+    "tone": "photo-04",
+    "care": null
+  },
+  "note": "Рекомендованные фото — визуальные ассоциации, не доказательство конкретной процедуры. Для ухода нейтральная графика без заявления о результате. Исходное фоновое фото сайта не было сохранено (удалённый URL). Все 20 локальных фото из архива перенесены."
+}

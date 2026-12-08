@@ -1,0 +1,44 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: pip install -r requirements.lock
+      - run: python -m pytest -q
+      - run: npm ci && npm run build && npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: |
+          uvicorn backend.main:app --host 127.0.0.1 --port 3010 --no-access-log &
+          for attempt in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:3010/healthz && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:3010/healthz
+          cd frontend
+          npm run e2e
+      - run: docker build -t elenium-ci .
+      - name: Verify original gallery photos in Docker
+        run: |
+          docker run --rm --entrypoint python elenium-ci -c '
+          import hashlib, json
+          from pathlib import Path
+          photos = json.loads(Path("data/media.json").read_text())["photos"]
+          assets = Path("frontend/dist")
+          assert len(photos) == 20
+          for photo in photos:
+              assert hashlib.sha256((assets / photo["path"]).read_bytes()).hexdigest() == photo["sha256_source"], photo["id"]
+          print(f"{len(photos)} original photos verified")
+          '
