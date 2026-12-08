@@ -30,3 +30,15 @@ jobs:
           cd frontend
           npm run e2e
       - run: docker build -t elenium-ci .
+      - name: Verify original gallery photos in Docker
+        run: |
+          docker run --rm --entrypoint python elenium-ci -c '
+          import hashlib, json
+          from pathlib import Path
+          photos = json.loads(Path("data/media.json").read_text())["photos"]
+          assets = Path("frontend/dist")
+          assert len(photos) == 20
+          for photo in photos:
+              assert hashlib.sha256((assets / photo["path"]).read_bytes()).hexdigest() == photo["sha256_source"], photo["id"]
+          print(f"{len(photos)} original photos verified")
+          '

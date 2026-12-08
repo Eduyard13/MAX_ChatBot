@@ -488,7 +488,7 @@ function App() {
               {cards.map((card) => (
                 <button
                   key={card.id}
-                  className="tile"
+                  className={card.id === "care" ? "tile care-visual" : "tile"}
                   onClick={() => browse(card.id)}
                   style={img(visual(card.id))}
                 >
@@ -593,7 +593,10 @@ function App() {
               ))}
             </div>
             {!query && (
-              <div className="banner" style={img(visual(category))}>
+              <div
+                className={category === "care" ? "banner care-visual" : "banner"}
+                style={img(visual(category))}
+              >
                 <div>
                   <h2>
                     {
@@ -626,7 +629,7 @@ function App() {
                 .map((id) => (
                   <button
                     key={id}
-                    className="banner shortcut"
+                    className={id === "care" ? "banner shortcut care-visual" : "banner shortcut"}
                     onClick={() => {
                       setCategory(id);
                       window.scrollTo(0, 0);

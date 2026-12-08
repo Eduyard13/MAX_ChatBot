@@ -122,7 +122,8 @@ main {
   margin: -4px -18px 0;
   padding: 16px 27px 14px;
   overflow: hidden;
-  background: linear-gradient(140deg, #eee2d5, #f6f1e9 74%);
+  background: linear-gradient(180deg, transparent, var(--ivory) 88%),
+    linear-gradient(100deg, #eee2d5, #e6d5c5);
 }
 .hero-photo {
   position: absolute;
@@ -133,7 +134,9 @@ main {
   height: 110%;
   object-fit: cover;
   object-position: center 31%;
-  mask-image: linear-gradient(90deg, transparent 1%, #000 34%);
+  mask-image: linear-gradient(90deg, transparent 1%, #000 37%),
+    linear-gradient(180deg, transparent, #000 12%);
+  mask-composite: intersect;
   opacity: 0.92;
 }
 .hero:after {
@@ -141,7 +144,7 @@ main {
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: linear-gradient(0deg, #f6f1e9 3%, transparent 42%);
+  background: linear-gradient(0deg, var(--ivory) 3%, #f6f1e9b3 22%, transparent 44%);
 }
 .hero h1 {
   font-weight: 400;
@@ -223,22 +226,37 @@ main {
 .promo i {
   position: absolute;
   z-index: -1;
-  right: -10px;
-  bottom: -13px;
-  width: 106px;
-  height: 68px;
-  border-radius: 20px;
+  right: -3px;
+  bottom: -11px;
+  width: 83px;
+  height: 54px;
+  border-radius: 4px;
   background:
-    linear-gradient(
-      25deg,
-      transparent 37%,
-      #a98560 40%,
-      #f8e9d8 48%,
-      #b49a72 55%,
-      transparent 58%
-    ),
-    linear-gradient(150deg, #f8ebdc, #c0a184);
-  transform: rotate(-12deg);
+    linear-gradient(90deg, transparent 40%, #a8794e 42%, #e8cdae 50%, #be9972 62%, transparent 64%),
+    linear-gradient(160deg, #fff4e5 16%, #dec3a7 49%, #c3a080);
+  box-shadow: -4px 5px 12px #86654830;
+  transform: rotate(-15deg);
+}
+.promo i::before,
+.promo i::after {
+  content: "";
+  position: absolute;
+  top: -19px;
+  width: 38px;
+  height: 18px;
+  border: 5px solid #d5b48f;
+  border-top-color: #fae3c9;
+  box-shadow: inset 0 2px 3px #8f6e4a55;
+}
+.promo i::before {
+  right: 40px;
+  border-radius: 90% 60% 18% 70%;
+  transform: rotate(27deg);
+}
+.promo i::after {
+  left: 44px;
+  border-radius: 65% 90% 70% 20%;
+  transform: rotate(-28deg);
 }
 .heading-row {
   display: flex;
@@ -711,6 +729,9 @@ nav button[aria-current] svg {
 .shortcut {
   min-height: 96px;
 }
-.hero-photo {
-  mask-image: linear-gradient(90deg, transparent 1%, #000 34%, #000 89%, #000c);
+.care-visual {
+  background:
+    radial-gradient(ellipse at 86% 9%, #fff0dc 1%, #d0ad8e 14%, #f9e9d7 17%, transparent 31%),
+    radial-gradient(ellipse at 106% 52%, #d5ae8d 10%, #fff5e7 17%, #c9a88a 20%, #f0dcc9 28%, transparent 43%),
+    linear-gradient(112deg, #e9d9c8, #c1a386);
 }

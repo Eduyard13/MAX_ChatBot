@@ -2,8 +2,60 @@ import argparse
 import asyncio
 import json
 
+import httpx
+
 from .max_api import UPDATES, MaxAPI, recipient
 from .store import Store
+
+
+async def subscription_response(client, method, **kwargs):
+    try:
+        response = await client.request(method, "/subscriptions", **kwargs)
+    except httpx.RequestError:
+        raise SystemExit(f"MAX {method} /subscriptions: нет ответа от API.") from None
+    if not response.is_success:
+        raise SystemExit(f"MAX {method} /subscriptions: HTTP {response.status_code}.")
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise SystemExit(f"MAX {method} /subscriptions: некорректный ответ API.")
+    return body
+
+
+async def subscriptions(client):
+    body = await subscription_response(client, "GET")
+    entries = body.get("subscriptions")
+    if body.get("success", True) is not True or not isinstance(entries, list) or not all(
+        isinstance(entry, dict) for entry in entries
+    ):
+        raise SystemExit("MAX GET /subscriptions: не удалось прочитать список подписок.")
+    return entries
+
+
+def subscription_matches(entry, url):
+    events = entry.get("update_types")
+    return (entry.get("url") == url and isinstance(events, list)
+            and all(event in events for event in UPDATES))
+
+
+async def register_subscription(client, url, secret):
+    current = await subscriptions(client)
+    if any(subscription_matches(entry, url) for entry in current):
+        print("Подписка MAX уже зарегистрирована. URL и типы событий проверены.")
+        return
+    if current:
+        raise SystemExit("Проверьте существующие webhook-подписки в MAX перед регистрацией.")
+
+    created = await subscription_response(
+        client, "POST", json={"url": url, "secret": secret, "update_types": UPDATES},
+    )
+    if created.get("success") is not True:
+        raise SystemExit("MAX POST /subscriptions: API не подтвердил регистрацию (success != true).")
+    if not any(subscription_matches(entry, url) for entry in await subscriptions(client)):
+        raise SystemExit("MAX GET /subscriptions: подписка с ожидаемым URL и типами событий отсутствует.")
+    print("Подписка MAX зарегистрирована. URL и типы событий проверены.")
 
 
 async def run(args):
@@ -65,13 +117,9 @@ async def run(args):
             print("MAX принял тестовое сообщение. Проверьте личный чат на телефоне.")
             return
         if args.command == "subscribe":
-            current = await api.client.get("/subscriptions")
-            if not current.is_success or current.json().get("subscriptions") != []:
-                raise SystemExit("Проверьте существующие webhook-подписки в MAX перед регистрацией.")
-            response = await api.client.post("/subscriptions", json={
-                "url": store.origin + "/webhooks/max", "secret": store.webhook, "update_types": UPDATES})
-        else:
-            response = await api.client.get("/me")
+            await register_subscription(api.client, store.origin + "/webhooks/max", store.webhook)
+            return
+        response = await api.client.get("/me")
         print(f"MAX HTTP {response.status_code}")
         if not response.is_success:
             raise SystemExit(1)
