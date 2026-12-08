@@ -2,13 +2,13 @@ FROM node:24-bookworm-slim AS frontend
 WORKDIR /app
 COPY data data
 COPY frontend/package*.json frontend/
-RUN --mount=type=secret,id=build_ca     if [ -f /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi;     cd frontend && npm ci --no-audit --fund=false
+RUN cd frontend && npm ci --no-audit --fund=false
 COPY frontend frontend
 RUN cd frontend && npm run build
 FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.lock .
-RUN --mount=type=secret,id=build_ca     if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi;     pip install --no-cache-dir -r requirements.lock
+RUN pip install --no-cache-dir -r requirements.lock
 COPY backend backend
 COPY data data
 COPY --from=frontend /app/frontend/dist frontend/dist
