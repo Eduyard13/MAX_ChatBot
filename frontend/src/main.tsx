@@ -39,11 +39,16 @@ type Entry = {
   id: string;
   service_id: string;
   service_name: string;
-  status: "requested" | "confirmed" | "cancelled";
+  status: "requested" | "proposed" | "confirmed" | "cancelled" | "rejected";
+  version: number;
   price: string;
   requested_at: string | null;
   notifications: string;
 };
+type Contact = { masked: string; verified: boolean };
+type Profile = { display_name: string; first_name: string; last_name: string; contact: Contact | null };
+let access = "";
+
 type Bridge = {
   initData?: string;
   requestContact?: () => Promise<{
@@ -70,6 +75,8 @@ const tabs = [
 const logo = "/assets/approved-logo.webp";
 const titles = {
   requested: "Ожидает согласования",
+  proposed: "Предложено другое время",
+  rejected: "Отклонена",
   confirmed: "Визит подтверждён",
   cancelled: "Отменена",
 };
@@ -107,7 +114,8 @@ async function api<T>(
 ): Promise<T> {
   const response = await fetch(url, {
     method,
-    headers: payload ? { "Content-Type": "application/json" } : {},
+    headers: { ...(payload ? { "Content-Type": "application/json" } : {}),
+      ...(access ? { "X-Elenium-Session": access } : {}) },
     body: payload ? JSON.stringify(payload) : undefined,
   });
   const body = await response.json();
@@ -132,6 +140,17 @@ function App() {
     category_visuals: Record<string, string | null>;
   }>();
   const [demo, setDemo] = useState(true);
+  const [horizon, setHorizon] = useState(6);
+  const [profile, setProfile] = useState<Profile>();
+  const [contactEdit, setContactEdit] = useState(false);
+  const [manualPhone, setManualPhone] = useState(false);
+  const [useSaved, setUseSaved] = useState(false);
+  const [favorites, setFavorites] = useState<string[]>(() => {
+    try {
+      const values = JSON.parse(localStorage.getItem("elenium-favorites") || "[]");
+      return Array.isArray(values) ? values.filter((value) => typeof value === "string") : [];
+    } catch { return []; }
+  });
   const [loading, setLoading] = useState(true);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
@@ -176,31 +195,64 @@ function App() {
   const visual = (id: string) => pictures(media?.category_visuals[id] || "");
   const img = (item: Photo | undefined) =>
     item ? { backgroundImage: `url(/${item.path})` } : undefined;
-  const load = () =>
-    api<Entry[]>("/api/bookings").then(setEntries).catch(report);
+  const launch = useRef("");
+  const load = async () => {
+    try {
+      const requestAccess = access;
+      const result = await api<Entry[]>("/api/bookings");
+      if (requestAccess !== access) return;
+      setEntries(result);
+      setSelected((value) => value ? result.find((item) => item.id === value.id) : undefined);
+    } catch (reason) { report(reason); }
+  };
 
   async function bootstrap() {
+    access = "";
+    setReady(false);
+    setEntries([]);
+    setSelected(undefined);
+    setEditing(undefined);
+    setCancel(undefined);
+    setSummary(false);
+    setSuccess(undefined);
+    setContactEdit(false);
+    setUseSaved(false);
+    setName("");
+    setPhone("");
+    setProof(undefined);
+    setConsent(false);
+    setContactConsent(false);
+    setProfile(undefined);
     setLoading(true);
     setError("");
+    launch.current = bridge()?.initData || "";
     try {
       const [data, config, photos] = await Promise.all([
         api<Catalog>("/api/catalog"),
-        api<{ demo: boolean }>("/api/config"),
+        api<{ demo: boolean; horizon: number; booking_enabled: boolean }>("/api/config"),
         api<NonNullable<typeof media>>("/api/media"),
       ]);
       setCatalog(data);
       setDemo(config.demo);
+      setHorizon(config.horizon);
       setMedia(photos);
       const max = bridge();
-      if (max?.initData)
-        await api("/api/auth/max", "POST", { init_data: max.initData });
-      else if (config.demo) await api("/api/auth/demo", "POST", {});
-      else throw new Error("Для записи откройте ELENIUM в MAX.");
-      max?.ready?.();
+      if (max?.initData) {
+        const session = await api<{access?: string; profile?: Profile}>(
+          "/api/auth/max", "POST", { init_data: max.initData });
+        access = session.access || "";
+        setProfile(session.profile);
+        setName(session.profile?.display_name || "");
+      } else if (config.demo && config.booking_enabled) {
+        await api("/api/auth/demo", "POST", {});
+      } else {
+        return;
+      }
       setReady(true);
     } catch (reason) {
       report(reason);
     } finally {
+      bridge()?.ready?.();
       setLoading(false);
     }
   }
@@ -224,6 +276,19 @@ function App() {
   }, []);
   useEffect(() => {
     if (route === "profile" && ready) void load();
+    function refresh() {
+      if (document.visibilityState === "hidden") return;
+      if ((bridge()?.initData || "") !== launch.current) void bootstrap();
+      else if (route === "profile" && ready) void load();
+    }
+    const timer = route === "profile" && ready ? window.setInterval(refresh, 15000) : undefined;
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [route, ready]);
   useEffect(() => {
     if (route !== "booking" || !service || flexible || !demo) return;
@@ -304,7 +369,7 @@ function App() {
     try {
       let result: Entry;
       if (editing)
-        result = await api("/api/bookings/" + editing.id, "PATCH", schedule);
+        result = await api("/api/bookings/" + editing.id, "PATCH", {...schedule, version: editing.version});
       else {
         const payload = {
           ...schedule,
@@ -313,7 +378,7 @@ function App() {
           ...(!demo
             ? {
                 contact_name: name,
-                contact_phone: phone,
+                ...(useSaved ? { use_saved_contact: true } : { contact_phone: phone }),
                 contact_consent: contactConsent,
                 ...(proof ? { contact_proof: proof } : {}),
               }
@@ -328,11 +393,14 @@ function App() {
         });
       }
       setSuccess(result);
+      if (profile && !editing && phone)
+        setProfile({...profile, contact: {masked: "••• " + phone.replace(/\D/g, "").slice(-4), verified: Boolean(proof)}});
       setSummary(false);
       setEditing(undefined);
-      setName("");
+      setName(profile?.display_name || "");
       setPhone("");
       setProof(undefined);
+      setUseSaved(false);
       setContactConsent(false);
       setConsent(false);
       draft.current = { key: crypto.randomUUID(), signature: "" };
@@ -349,7 +417,7 @@ function App() {
     setBusy(true);
     pending.current = true;
     try {
-      await api("/api/bookings/" + cancel.id, "PATCH", { cancel: true });
+      await api("/api/bookings/" + cancel.id, "PATCH", { cancel: true, version: cancel.version });
       setCancel(undefined);
       setSelected(undefined);
       await load();
@@ -360,6 +428,74 @@ function App() {
       pending.current = false;
     }
   }
+  async function respond(entry: Entry, action: "accept" | "request_other") {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    try {
+      const result = await api<Entry>("/api/bookings/" + entry.id, "PATCH", {action, version: entry.version});
+      setSelected(undefined);
+      await load();
+      if (action === "request_other") edit(result);
+    } catch (reason) { report(reason); await load(); }
+    finally { pending.current = false; setBusy(false); }
+  }
+
+  async function requestPhone() {
+    const max = bridge();
+    try {
+      const result = await max?.requestContact?.();
+      if (result?.phone && result.hash && result.authDate) {
+        setPhone("+" + result.phone.replace(/^\+/, ""));
+        setProof({authDate: String(result.authDate), hash: result.hash});
+        setManualPhone(true);
+        setError("");
+      } else throw new Error();
+    } catch { setManualPhone(true); setError("Введите номер вручную."); }
+  }
+
+  async function updateContact(remove = false) {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    try {
+      const {contact} = await api<{contact: Contact | null}>(
+        remove ? "/api/profile/contact/remove" : "/api/profile/contact", "POST",
+        remove ? {} : {phone, ...(proof ? {proof} : {})});
+      setProfile((current) => current && {...current, contact});
+      setContactEdit(false);
+      setPhone("");
+      setProof(undefined);
+    } catch (reason) { report(reason); }
+    finally { pending.current = false; setBusy(false); }
+  }
+
+  function favorite(id: string) {
+    const list = favorites.includes(id) ? favorites.filter((item) => item !== id) : [...favorites, id];
+    setFavorites(list);
+    try { localStorage.setItem("elenium-favorites", JSON.stringify(list)); } catch {}
+  }
+
+  const active = (entry: Entry) => !["cancelled", "rejected"].includes(entry.status)
+    && (!entry.requested_at || Date.parse(entry.requested_at) > Date.now());
+  const entryCard = (entry: Entry) => (
+    <button key={entry.id} className="entry panel" onClick={() => setSelected(entry)}>
+      <span><strong>{entry.service_name}</strong><small>{dated(entry)}</small><small>{titles[entry.status]}</small></span>
+      <ChevronRight size={18} />
+    </button>
+  );
+  const phoneField = (
+    <>
+      {bridge()?.requestContact && <button onClick={() => void requestPhone()}>Поделиться номером из MAX</button>}
+      {!manualPhone && bridge()?.requestContact && <button onClick={() => setManualPhone(true)}>Ввести номер вручную</button>}
+      {(manualPhone || !bridge()?.requestContact) && <label className="field">Телефон
+        <input type="tel" placeholder="+7…" value={phone} onChange={(event) => {
+          setPhone(event.target.value); setProof(undefined);
+        }} />
+      </label>}
+    </>
+  );
+
   const prominentCuts = [
     "svc-001",
     "svc-002",
@@ -693,7 +829,11 @@ function App() {
             </p>
           </>
         )}
-        {route === "booking" && (
+        {route === "booking" && !ready && !loading && <section className="panel">
+          <h1>Запись на посещение</h1><p>Для записи откройте ELENIUM в MAX. Здесь можно посмотреть каталог.</p>
+          <button onClick={() => browse()}>К услугам</button>
+        </section>}
+        {route === "booking" && ready && (
           <>
             <h1>{editing ? "Перенести заявку" : "Онлайн-запись"}</h1>
             {success ? (
@@ -702,7 +842,7 @@ function App() {
                 <p>
                   {success.service_name} · {dated(success)}
                 </p>
-                <p>№ {success.id} · Ожидает согласования</p>
+                <p>{titles[success.status]}</p>
                 <button className="primary" onClick={() => go("profile")}>
                   Мои заявки
                 </button>
@@ -793,7 +933,7 @@ function App() {
                     <span>{month.format(week + 3 * DAY)}</span>
                     <button
                       aria-label="Следующая неделя"
-                      disabled={week + 7 * DAY > millis(today()) + 6 * DAY}
+                      disabled={week + 7 * DAY > millis(today()) + horizon * DAY}
                       onClick={() => setWeek(week + 7 * DAY)}
                     >
                       <ChevronRight />
@@ -811,7 +951,7 @@ function App() {
                               aria-pressed={value === date && !flexible}
                               disabled={
                                 value < today() ||
-                                week + index * DAY > millis(today()) + 6 * DAY
+                                week + index * DAY > millis(today()) + horizon * DAY
                               }
                               className={
                                 value === date && !flexible ? "active" : ""
@@ -888,41 +1028,44 @@ function App() {
           <>
             <h1>Профиль</h1>
             <section className="panel profile">
-              <img src={logo} alt="" />
+              {profile?.display_name ? <span className="profile-initials" aria-hidden="true">
+                {profile.display_name.split(" ").slice(0, 2).map((part) => part[0]).join("")}
+              </span> : <img src={logo} alt="" />}
               <div>
-                <h2>{demo ? "Гость ELENIUM" : "Клиент ELENIUM"}</h2>
-                {demo && <small>Демонстрационный режим</small>}
+                <h2>{profile?.display_name || "Личный кабинет"}</h2>
+                {profile && <small>Аккаунт MAX подключён</small>}
+                {!ready && !loading && <small>Для записи откройте ELENIUM в MAX.</small>}
+                {demo && ready && <small>Проверка записи без бронирования</small>}
               </div>
             </section>
-            <div className="heading-row">
-              <h2>Мои заявки</h2>
-              <button onClick={() => void load()} disabled={!ready}>
-                Обновить
+            {profile && <section className="panel">
+              <h3>Контактный телефон</h3>
+              <p>{profile.contact ? profile.contact.masked + (profile.contact.verified
+                ? " · подтверждён MAX" : " · указан вручную") : "Номер не добавлен"}</p>
+              <button onClick={() => {setPhone(""); setProof(undefined); setManualPhone(false); setContactEdit(true);}}>
+                {profile.contact ? "Изменить номер" : "Добавить номер"}
               </button>
-            </div>
-            {!entries.length && (
-              <section className="panel">
-                <h3>Здесь появятся ваши заявки</h3>
-                <p>Выберите услугу и предложите удобное время.</p>
-                <button className="primary" onClick={() => browse()}>
-                  Выбрать услугу
-                </button>
+            </section>}
+            {ready && <>
+              <div className="heading-row">
+                <h2>Предстоящие визиты</h2>
+                <button onClick={() => void load()}>Обновить</button>
+              </div>
+              {entries.filter(active).map(entryCard)}
+              {!entries.some(active) && <section className="panel">
+                <h3>У вас пока нет предстоящих записей</h3>
+                <button className="primary" onClick={() => browse()}>Выбрать услугу</button>
+              </section>}
+              <section className="below"><h2>История записей</h2>
+                {entries.filter((entry) => !active(entry)).map(entryCard)}
+                {entries.every(active) && <p>Пока нет записей в истории.</p>}
               </section>
-            )}
-            {entries.map((entry) => (
-              <button
-                key={entry.id}
-                className="entry panel"
-                onClick={() => setSelected(entry)}
-              >
-                <span>
-                  <strong>{entry.service_name}</strong>
-                  <small>{dated(entry)}</small>
-                  <small>{titles[entry.status]}</small>
-                </span>
-                <ChevronRight size={18} />
-              </button>
-            ))}
+            </>}
+            {favorites.length > 0 && <section className="below"><h2>Избранное</h2>
+              <div className="rows">{catalog?.services.filter((item) => favorites.includes(item.id)).map((item) => (
+                <button key={item.id} onClick={() => setDetail(item)}><span>{item.name}</span><span>{item.display_price}</span><ChevronRight size={15}/></button>
+              ))}</div>
+            </section>}
             <section className="profile-links">
               {[
                 { id: "about", name: "О студии" },
@@ -946,16 +1089,15 @@ function App() {
               <details>
                 <summary>Правила и конфиденциальность</summary>
                 <p>
-                  В демо используются синтетические контакты. Заявки хранятся до
-                  7 дней. В рабочем режиме имя и телефон передаются Елене только
-                  с согласия для согласования визита. Максимальный срок хранения
-                  в системе — 7 дней.
+                  Имя и телефон передаются Елене с вашего согласия для согласования визита.
+                  Сохранённый контакт можно удалить в профиле.
                 </p>
               </details>
-              <button onClick={() => setOff(true)} disabled={!ready}>
+              {ready && <h3>Настройки уведомлений</h3>}
+              {ready && <button onClick={() => setOff(true)}>
                 Отключить уведомления
                 <ChevronRight size={16} />
-              </button>
+              </button>}
             </section>
           </>
         )}
@@ -978,6 +1120,9 @@ function App() {
           () => setDetail(undefined),
           <>
             <p className="detail-price">{detail.display_price}</p>
+            <button aria-pressed={favorites.includes(detail.id)} onClick={() => favorite(detail.id)}>
+              {favorites.includes(detail.id) ? "Убрать из избранного" : "Добавить в избранное"}
+            </button>
             {visual(detail.category_id) && (
               <img
                 className="detail-img"
@@ -994,6 +1139,15 @@ function App() {
             </button>
           </>,
         )}
+      {contactEdit && modal("Контактный телефон", () => {if (!busy) {setPhone(""); setProof(undefined); setContactEdit(false);}}, <>
+        <p>Добавьте номер для связи по вашим заявкам. Согласие на передачу Елене запрашивается при оформлении заявки.</p>
+        {phoneField}
+        {error && <p className="error">{error}</p>}
+        <button className="primary" disabled={!phone || busy} onClick={() => void updateContact()}>Сохранить номер</button>
+        {profile?.contact && <button disabled={busy} onClick={() => {
+          if (window.confirm("Удалить сохранённый телефон и контактные данные из заявок?")) void updateContact(true);
+        }}>Удалить контакт</button>}
+      </>)}
       {summary &&
         service &&
         modal(
@@ -1023,38 +1177,14 @@ function App() {
                     maxLength={80}
                   />
                 </label>
-                <label className="field">
-                  Телефон
-                  <input
-                    type="tel"
-                    placeholder="+7…"
-                    value={phone}
-                    onChange={(event) => {
-                      setPhone(event.target.value);
-                      setProof(undefined);
-                    }}
-                  />
-                </label>
-                {bridge()?.requestContact && (
-                  <button
-                    onClick={() =>
-                      void bridge()
-                        ?.requestContact?.()
-                        .then((result) => {
-                          if (result.phone && result.hash && result.authDate) {
-                            setPhone("+" + result.phone.replace(/^\+/, ""));
-                            setProof({
-                              authDate: String(result.authDate),
-                              hash: result.hash,
-                            });
-                          } else setError("Введите номер вручную.");
-                        })
-                        .catch(() => setError("Введите номер вручную."))
-                    }
-                  >
-                    Поделиться номером из MAX
-                  </button>
-                )}
+                <p>Номер нужен Елене, чтобы связаться с вами и согласовать визит.</p>
+                {profile?.contact && <label className="checkbox">
+                  <input type="checkbox" checked={useSaved} onChange={(event) => {
+                    setUseSaved(event.target.checked); setPhone(""); setProof(undefined);
+                  }} />
+                  Использовать сохранённый номер {profile.contact.masked}
+                </label>}
+                {!useSaved && phoneField}
                 <label className="checkbox">
                   <input
                     type="checkbox"
@@ -1075,7 +1205,7 @@ function App() {
                   checked={consent}
                   onChange={(event) => setConsent(event.target.checked)}
                 />
-                Получать подтверждение и напоминание в MAX
+                Получать обновления записи и напоминание в MAX
               </label>
             )}
             <small>
@@ -1091,7 +1221,7 @@ function App() {
               className="primary"
               disabled={
                 busy ||
-                (!demo && !editing && (!contactConsent || !name || !phone))
+                (!demo && !editing && (!contactConsent || !name || (!phone && !useSaved)))
               }
               onClick={() => void submit()}
             >
@@ -1109,7 +1239,7 @@ function App() {
           () => setSelected(undefined),
           <>
             <p>
-              № {selected.id} · {selected.price}
+              {selected.price}
             </p>
             <p>{dated(selected)}</p>
             <p>{titles[selected.status]}</p>
@@ -1120,9 +1250,11 @@ function App() {
                   ? "MAX принял уведомление."
                   : "Статус доставки проверяется."}
             </p>
-            {selected.status !== "cancelled" &&
-              (!selected.requested_at ||
-                Date.parse(selected.requested_at) > Date.now()) && (
+            {selected.status === "proposed" && active(selected) && <div className="actions">
+              <button disabled={busy} onClick={() => void respond(selected, "accept")}>Подтвердить предложенное время</button>
+              <button disabled={busy} onClick={() => void respond(selected, "request_other")}>Выбрать другое время</button>
+            </div>}
+            {active(selected) && (
                 <div className="actions">
                   <button
                     onClick={() => {

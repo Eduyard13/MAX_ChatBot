@@ -80,7 +80,7 @@ class FakeMax:
         self.sent = []
         self.result = ("sent", None, "mock-id")
 
-    async def send(self, uid, message, keyboard=None):
+    async def send(self, uid, message, keyboard=None, *, format=None):
         self.sent.append((uid,message,keyboard))
         return self.result
 
@@ -116,13 +116,18 @@ def test_queue_receipt_confirm_reschedule_and_cancel(tmp_path):
         moved = store.change(db,store.find(db,owner,bid),Change(requested_date="2026-12-09",requested_time="16:00"))
         assert moved["revision"] == 2 and moved["status"] == "requested"
         assert not store.confirm(db,bid,1)
+    for _ in range(2):
+        asyncio.run(dispatch(store,api))  # Both parties receive the move.
     clock[0] = moved["requested_at"] - 10800
     asyncio.run(dispatch(store,api))
     assert "16:00" in api.sent[-1][1] and "ожидает согласования" in api.sent[-1][1]
     with store.connect(True) as db:
         store.change(db,store.find(db,owner,bid),Change(cancel=True))
-    asyncio.run(dispatch(store,api))
-    assert len(api.sent) == 4
+    for _ in range(3):
+        asyncio.run(dispatch(store,api))
+    assert len(api.sent) == 8
+    assert "отменена" in api.sent[-1][1]
+
 
 
 def test_bot_shared_store_and_binding(tmp_path, monkeypatch):
@@ -188,6 +193,7 @@ def test_retry_unknown_and_restart(tmp_path):
 def test_webhook_secret_and_stop(tmp_path):
     store = configured(tmp_path)
     store.updates = "webhook"
+    store.test_accounts = {42}
     store.webhook = "test-webhook-secret"
     store.cipher = Fernet(Fernet.generate_key())
     store.client_enabled = True

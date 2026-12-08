@@ -22,13 +22,15 @@ jobs:
         working-directory: frontend
       - run: |
           uvicorn backend.main:app --host 127.0.0.1 --port 3010 --no-access-log &
+          PYTHONPATH=. uvicorn --app-dir tests visual_v15:app --host 127.0.0.1 --port 3012 --no-access-log &
           for attempt in $(seq 1 30); do
-            curl -fsS http://127.0.0.1:3010/healthz && break
+            curl -fsS http://127.0.0.1:3010/healthz && curl -fsS http://127.0.0.1:3012/healthz && break
             sleep 1
           done
           curl -fsS http://127.0.0.1:3010/healthz
+          curl -fsS http://127.0.0.1:3012/healthz
           cd frontend
-          npm run e2e
+          V15_LIVE_URL=http://127.0.0.1:3012 npm run e2e
       - run: docker build -t elenium-ci .
       - name: Verify original gallery photos in Docker
         run: |

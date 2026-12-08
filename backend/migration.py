@@ -1,0 +1,60 @@
+"""Additive V1.5 schema. Existing booking, session, routing and binding rows keep their keys."""
+import json
+
+from cryptography.fernet import InvalidToken
+
+SCHEMA_V3 = (
+    """CREATE TABLE IF NOT EXISTS verified_sessions (
+        token TEXT PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE,
+        profile TEXT NOT NULL, launch TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS booking_contacts (
+        booking TEXT PRIMARY KEY REFERENCES bookings(id) ON DELETE CASCADE,
+        payload TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS profile_contacts (
+        owner TEXT PRIMARY KEY, payload TEXT NOT NULL, expires INTEGER NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS admin_drafts (
+        binding INTEGER PRIMARY KEY REFERENCES admin(id),
+        booking TEXT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL, action TEXT NOT NULL, visit INTEGER, expires INTEGER NOT NULL, nonce TEXT NOT NULL)""",
+)
+
+
+def migrate(db):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > 3:
+        raise RuntimeError("SQLite schema is newer than this application")
+    if version == 3:
+        return
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(bookings)")}
+    for name in ("contact_verified", "action_version", "previous_visit"):
+        if name not in columns:
+            definition = "INTEGER" if name != "contact_verified" else "INTEGER NOT NULL DEFAULT 0"
+            db.execute(f"ALTER TABLE bookings ADD COLUMN {name} {definition}")
+    for statement in SCHEMA_V3:
+        db.execute(statement)
+    db.execute("PRAGMA user_version=3")
+
+
+def seal(cipher, value):
+    return cipher.encrypt(json.dumps(value, ensure_ascii=False).encode()).decode()
+
+
+def unseal(cipher, value):
+    if not cipher or not value:
+        return None
+    try:
+        return json.loads(cipher.decrypt(value.encode()))
+    except (InvalidToken, ValueError):
+        return None
+
+
+def migrate_contacts(db, cipher):
+    """Encrypt retained V1.4 live contact snapshots once a contact key is configured."""
+    if not cipher:
+        return
+    rows = db.execute("""SELECT id,contact_name,contact_phone FROM bookings
+                         WHERE mode='live' AND (contact_name!='' OR contact_phone!='')""").fetchall()
+    for row in rows:
+        db.execute("INSERT OR IGNORE INTO booking_contacts VALUES(?,?)",
+                   (row["id"], seal(cipher, {"name": row["contact_name"], "phone": row["contact_phone"]})))
+        db.execute("UPDATE bookings SET contact_name='',contact_phone='' WHERE id=?", (row["id"],))
