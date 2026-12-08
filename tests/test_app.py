@@ -78,11 +78,17 @@ def test_max_signature_and_replay(tmp_path):
 class FakeMax:
     def __init__(self):
         self.sent = []
+        self.edited = []
+        self.edit_result = "sent"
         self.result = ("sent", None, "mock-id")
 
     async def send(self, uid, message, keyboard=None, *, format=None):
         self.sent.append((uid,message,keyboard))
         return self.result
+
+    async def edit_card(self, message_id, text, buttons, markup):
+        self.edited.append((message_id, text, buttons, markup))
+        return self.edit_result, None, message_id if self.edit_result == "sent" else None
 
 
 def test_queue_receipt_confirm_reschedule_and_cancel(tmp_path):
@@ -110,6 +116,8 @@ def test_queue_receipt_confirm_reschedule_and_cancel(tmp_path):
     with store.connect(True) as db:
         assert store.confirm(db,bid,1)
         assert not store.confirm(db,bid,1)
+    asyncio.run(dispatch(store,api))
+    assert "Подтверждена" in api.edited[-1][1]
     asyncio.run(dispatch(store,api))
     assert "подтверждено" in api.sent[-1][1]
     with store.connect(True) as db:

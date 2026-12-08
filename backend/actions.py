@@ -74,17 +74,11 @@ def handle_action(store, db, uid, owner, payload):
         return error.detail["message"], None, False
 
 
-def card_summary(row, title):
-    visit = ("Время подберём вместе" if not row["requested_at"] else
-             datetime.fromtimestamp(row["requested_at"], MOSCOW).strftime("%d.%m.%Y в %H:%M (Москва)"))
-    return f"{title}\n{row['service_name']} · {row['price']}\n{visit}"
-
-
 def admin_action(store, db, row, binding, action):
     version = store.version(row)
     if action == "confirm":
-        result = store.transition(db, row, action, version)
-        return card_summary(result, "Запись подтверждена."), admin_buttons(store, result, binding), True
+        store.transition(db, row, action, version)
+        return None, None, True
     if action in {"propose", "reject", "admin_cancel"}:
         nonce = secrets.token_hex(5)
         db.execute("INSERT OR REPLACE INTO admin_drafts VALUES(?,?,?,?,?,?,?)",
@@ -104,11 +98,9 @@ def admin_action(store, db, row, binding, action):
         return "Действие отменено.", None, True
     if action != "commit_" + draft["nonce"]:
         return "Это действие недоступно.", None, False
-    result = store.transition(db, row, draft["action"], version, draft["visit"])
+    store.transition(db, row, draft["action"], version, draft["visit"])
     db.execute("DELETE FROM admin_drafts WHERE binding=?", (binding,))
-    status_text = {"proposed": "Новое время предложено.", "rejected": "Заявка отклонена.",
-                   "cancelled": "Запись отменена."}
-    return card_summary(result, status_text[result["status"]]), admin_buttons(store, result, binding), True
+    return "Действие выполнено. Карточка заявки обновляется.", None, True
 
 
 def admin_time(store, db, binding, text):

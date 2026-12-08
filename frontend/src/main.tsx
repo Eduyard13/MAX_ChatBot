@@ -46,8 +46,24 @@ type Entry = {
   notifications: string;
 };
 type Contact = { masked: string; verified: boolean };
-type Profile = { display_name: string; first_name: string; last_name: string; contact: Contact | null };
+type Profile = { display_name: string; first_name: string; last_name: string; contact: Contact | null; avatar_url?: string | null };
 let access = "";
+let sessionGeneration = 0;
+let authQueue = Promise.resolve();
+class StaleSession extends Error {}
+
+function assertSession(generation: number) {
+  if (generation !== sessionGeneration) throw new StaleSession();
+}
+
+function readFavorites(scope: string): string[] {
+  try {
+    const values: unknown = JSON.parse(localStorage.getItem("elenium-favorites:" + scope) || "[]");
+    return Array.isArray(values) ? values.filter((value) => typeof value === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 type Bridge = {
   initData?: string;
@@ -112,6 +128,7 @@ async function api<T>(
   method = "GET",
   payload?: object,
 ): Promise<T> {
+  const generation = sessionGeneration;
   const response = await fetch(url, {
     method,
     headers: { ...(payload ? { "Content-Type": "application/json" } : {}),
@@ -119,6 +136,11 @@ async function api<T>(
     body: payload ? JSON.stringify(payload) : undefined,
   });
   const body = await response.json();
+  assertSession(generation);
+  if (response.status === 401 && !url.startsWith("/api/auth/")) {
+    window.dispatchEvent(new Event("elenium-session-ended"));
+    throw new StaleSession();
+  }
   if (!response.ok)
     throw new Error(body.message || "Не удалось выполнить запрос.");
   return body as T;
@@ -145,12 +167,9 @@ function App() {
   const [contactEdit, setContactEdit] = useState(false);
   const [manualPhone, setManualPhone] = useState(false);
   const [useSaved, setUseSaved] = useState(false);
-  const [favorites, setFavorites] = useState<string[]>(() => {
-    try {
-      const values = JSON.parse(localStorage.getItem("elenium-favorites") || "[]");
-      return Array.isArray(values) ? values.filter((value) => typeof value === "string") : [];
-    } catch { return []; }
-  });
+  const [favoritesScope, setFavoritesScope] = useState("");
+  const [favorites, setFavorites] = useState<string[]>([]);
+  const [failedAvatar, setFailedAvatar] = useState("");
   const [loading, setLoading] = useState(true);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
@@ -185,12 +204,10 @@ function App() {
   const pending = useRef(false);
   const scroll = useRef<Record<string, number>>({});
   const specialist = studio.specialist;
-  const report = (reason: unknown) =>
-    setError(
-      reason instanceof Error
-        ? reason.message
-        : "Возникла ошибка. Попробуйте ещё раз.",
-    );
+  const report = (reason: unknown) => {
+    if (!(reason instanceof StaleSession))
+      setError(reason instanceof Error ? reason.message : "Не удалось выполнить запрос.");
+  };
   const pictures = (id: string) => media?.photos.find((item) => item.id === id);
   const visual = (id: string) => pictures(media?.category_visuals[id] || "");
   const img = (item: Photo | undefined) =>
@@ -207,7 +224,20 @@ function App() {
   };
 
   async function bootstrap() {
+    const generation = ++sessionGeneration;
     access = "";
+    setFavoritesScope("");
+    setFavorites([]);
+    setFailedAvatar("");
+    setDetail(undefined);
+    setService(undefined);
+    setOff(false);
+    setSlot("");
+    setFlexible(false);
+    setManualPhone(false);
+    setBusy(false);
+    pending.current = false;
+    draft.current = {key: crypto.randomUUID(), signature: ""};
     setReady(false);
     setEntries([]);
     setSelected(undefined);
@@ -225,7 +255,8 @@ function App() {
     setProfile(undefined);
     setLoading(true);
     setError("");
-    launch.current = bridge()?.initData || "";
+    const initData = bridge()?.initData || "";
+    launch.current = initData;
     try {
       const [data, config, photos] = await Promise.all([
         api<Catalog>("/api/catalog"),
@@ -236,24 +267,36 @@ function App() {
       setDemo(config.demo);
       setHorizon(config.horizon);
       setMedia(photos);
-      const max = bridge();
-      if (max?.initData) {
-        const session = await api<{access?: string; profile?: Profile}>(
-          "/api/auth/max", "POST", { init_data: max.initData });
-        access = session.access || "";
-        setProfile(session.profile);
-        setName(session.profile?.display_name || "");
-      } else if (config.demo && config.booking_enabled) {
-        await api("/api/auth/demo", "POST", {});
-      } else {
-        return;
-      }
+      const authenticate = authQueue.then(async () => {
+        assertSession(generation);
+        if (initData) {
+          const session = await api<{access?: string; profile?: Profile; favorites_scope?: string}>(
+            "/api/auth/max", "POST", { init_data: initData });
+          access = session.access || "";
+          setProfile(session.profile);
+          setName(session.profile?.display_name || "");
+          const scope = session.favorites_scope || "";
+          setFavoritesScope(scope);
+          setFavorites(scope ? readFavorites(scope) : []);
+          return true;
+        }
+        if (config.demo && config.booking_enabled) {
+          await api("/api/auth/demo", "POST", {});
+          return true;
+        }
+        return false;
+      });
+      authQueue = authenticate.then(() => undefined, () => undefined);
+      if (!await authenticate) return;
+      assertSession(generation);
       setReady(true);
     } catch (reason) {
       report(reason);
     } finally {
-      bridge()?.ready?.();
-      setLoading(false);
+      if (generation === sessionGeneration) {
+        bridge()?.ready?.();
+        setLoading(false);
+      }
     }
   }
   useEffect(() => {
@@ -276,6 +319,7 @@ function App() {
   }, []);
   useEffect(() => {
     if (route === "profile" && ready) void load();
+    const reconnect = () => { void bootstrap(); };
     function refresh() {
       if (document.visibilityState === "hidden") return;
       if ((bridge()?.initData || "") !== launch.current) void bootstrap();
@@ -283,10 +327,12 @@ function App() {
     }
     const timer = route === "profile" && ready ? window.setInterval(refresh, 15000) : undefined;
     window.addEventListener("focus", refresh);
+    window.addEventListener("elenium-session-ended", reconnect);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       clearInterval(timer);
       window.removeEventListener("focus", refresh);
+      window.removeEventListener("elenium-session-ended", reconnect);
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [route, ready]);
@@ -362,6 +408,7 @@ function App() {
     if (!service || pending.current) return;
     setError("");
     setBusy(true);
+    const generation = sessionGeneration;
     pending.current = true;
     const schedule = flexible
       ? { flexible: true }
@@ -408,13 +455,16 @@ function App() {
     } catch (reason) {
       report(reason);
     } finally {
-      setBusy(false);
-      pending.current = false;
+      if (generation === sessionGeneration) {
+        setBusy(false);
+        pending.current = false;
+      }
     }
   }
   async function cancelBooking() {
     if (!cancel || pending.current) return;
     setBusy(true);
+    const generation = sessionGeneration;
     pending.current = true;
     try {
       await api("/api/bookings/" + cancel.id, "PATCH", { cancel: true, version: cancel.version });
@@ -424,38 +474,50 @@ function App() {
     } catch (reason) {
       report(reason);
     } finally {
-      setBusy(false);
-      pending.current = false;
+      if (generation === sessionGeneration) {
+        setBusy(false);
+        pending.current = false;
+      }
     }
   }
   async function respond(entry: Entry, action: "accept" | "request_other") {
     if (pending.current) return;
+    const generation = sessionGeneration;
     pending.current = true;
     setBusy(true);
     try {
       const result = await api<Entry>("/api/bookings/" + entry.id, "PATCH", {action, version: entry.version});
       setSelected(undefined);
       await load();
+      assertSession(generation);
       if (action === "request_other") edit(result);
-    } catch (reason) { report(reason); await load(); }
-    finally { pending.current = false; setBusy(false); }
+    } catch (reason) { report(reason); if (generation === sessionGeneration) await load(); }
+    finally {
+      if (generation === sessionGeneration) { pending.current = false; setBusy(false); }
+    }
   }
 
   async function requestPhone() {
+    const generation = sessionGeneration;
     const max = bridge();
     try {
       const result = await max?.requestContact?.();
+      assertSession(generation);
       if (result?.phone && result.hash && result.authDate) {
         setPhone("+" + result.phone.replace(/^\+/, ""));
         setProof({authDate: String(result.authDate), hash: result.hash});
         setManualPhone(true);
         setError("");
       } else throw new Error();
-    } catch { setManualPhone(true); setError("Введите номер вручную."); }
+    } catch (reason) {
+      if (reason instanceof StaleSession) return;
+      setManualPhone(true); setError("Введите номер вручную.");
+    }
   }
 
   async function updateContact(remove = false) {
     if (pending.current) return;
+    const generation = sessionGeneration;
     pending.current = true;
     setBusy(true);
     try {
@@ -467,13 +529,16 @@ function App() {
       setPhone("");
       setProof(undefined);
     } catch (reason) { report(reason); }
-    finally { pending.current = false; setBusy(false); }
+    finally {
+      if (generation === sessionGeneration) { pending.current = false; setBusy(false); }
+    }
   }
 
   function favorite(id: string) {
+    if (!favoritesScope) return;
     const list = favorites.includes(id) ? favorites.filter((item) => item !== id) : [...favorites, id];
     setFavorites(list);
-    try { localStorage.setItem("elenium-favorites", JSON.stringify(list)); } catch {}
+    try { localStorage.setItem("elenium-favorites:" + favoritesScope, JSON.stringify(list)); } catch {}
   }
 
   const active = (entry: Entry) => !["cancelled", "rejected"].includes(entry.status)
@@ -1028,7 +1093,10 @@ function App() {
           <>
             <h1>Профиль</h1>
             <section className="panel profile">
-              {profile?.display_name ? <span className="profile-initials" aria-hidden="true">
+              {profile?.avatar_url && profile.avatar_url !== failedAvatar
+                ? <img className="profile-avatar" src={profile.avatar_url} alt="" referrerPolicy="no-referrer"
+                    onError={() => setFailedAvatar(profile.avatar_url || "")} />
+                : profile?.display_name ? <span className="profile-initials" aria-hidden="true">
                 {profile.display_name.split(" ").slice(0, 2).map((part) => part[0]).join("")}
               </span> : <img src={logo} alt="" />}
               <div>
@@ -1120,9 +1188,9 @@ function App() {
           () => setDetail(undefined),
           <>
             <p className="detail-price">{detail.display_price}</p>
-            <button aria-pressed={favorites.includes(detail.id)} onClick={() => favorite(detail.id)}>
+            {favoritesScope && <button aria-pressed={favorites.includes(detail.id)} onClick={() => favorite(detail.id)}>
               {favorites.includes(detail.id) ? "Убрать из избранного" : "Добавить в избранное"}
-            </button>
+            </button>}
             {visual(detail.category_id) && (
               <img
                 className="detail-img"

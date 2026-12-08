@@ -101,6 +101,27 @@ class MaxAPI:
             return "delivery_unknown", "missing_message_id", None
         return "sent", None, mid
 
+    async def edit_card(self, message_id, text, buttons, markup):
+        attachments = [{"type": "inline_keyboard", "payload": {"buttons": buttons}}] if buttons else []
+        data = {"text": text, "attachments": attachments, "format": markup, "notify": False}
+        try:
+            response = await self.client.put("/messages", params={"message_id": message_id}, json=data)
+        except httpx.TransportError:
+            # Reapplying the same complete card is safe after an ambiguous edit.
+            return "retry", "edit_transport", None
+        if response.status_code == 429:
+            after = response.headers.get("Retry-After", "")
+            return "retry", "429", min(3600, int(after)) if after.isdecimal() and len(after) < 8 else None
+        if response.status_code >= 500:
+            return "retry", str(response.status_code), None
+        if response.is_success:
+            try:
+                if response.json().get("success") is True:
+                    return "sent", None, message_id
+            except (ValueError, AttributeError):
+                return "retry", "edit_response", None
+        return "fallback", None, None
+
     async def ack(self, callback_id, text=None, buttons=None):
         data = {}
         if text:
@@ -181,7 +202,7 @@ def recipient(store, db, job, row):
     if row["mode"] != store.mode or row["expires"] <= now or (not store.demo and not store.production):
         return None
     terminal = row["status"] in {"cancelled", "rejected"}
-    if terminal and kind not in {"client_cancelled", "client_rejected", "admin_cancel"}:
+    if terminal and kind not in {"client_cancelled", "client_rejected", "admin_cancel", "admin_client_cancel", "admin_reject"}:
         return None
     expected = row["revision"] if kind == "client_reminder" else store.version(row)
     if kind not in {"new_booking", "client_received"} and job["revision"] != expected:
@@ -242,7 +263,17 @@ async def dispatch(store, api):
         saved = db.execute("SELECT payload FROM booking_contacts WHERE booking=?", (row["id"],)).fetchone()
         contact = unseal(store.contacts_cipher, saved["payload"]) if saved else None
         message, buttons, markup = render(store, row, job, contact or {})
-    status, error, result = await api.send(uid, message, buttons, format=markup)
+        card = None
+        if job["kind"] in {"admin_confirm", "admin_propose", "admin_reject", "admin_cancel"}:
+            card = db.execute("""SELECT message_id FROM outbox WHERE booking=? AND binding=?
+                                AND status='sent' AND message_id IS NOT NULL AND id<?
+                                ORDER BY id DESC LIMIT 1""",
+                              (row["id"], job["binding"], job["id"])).fetchone()
+    status, error, result = ("fallback", None, None)
+    if card:
+        status, error, result = await api.edit_card(card["message_id"], message, buttons, markup)
+    if status == "fallback":
+        status, error, result = await api.send(uid, message, buttons, format=markup)
     due = now
     if status == "retry":
         status = "queued" if job["attempts"] < 4 else "failed"

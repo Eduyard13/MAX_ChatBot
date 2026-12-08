@@ -745,3 +745,8 @@ nav button[aria-current] svg {
   color: #5c3f2b;
   font: 600 26px Georgia, serif;
 }
+.profile-avatar {
+  height: 70px;
+  object-fit: cover;
+  flex-shrink: 0;
+}

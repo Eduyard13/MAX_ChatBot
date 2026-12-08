@@ -115,10 +115,12 @@ def create_app(store=None, api=None):
             fail(401, "session", "Откройте приложение заново.")
         return session["owner"], uid
 
-    def session_response(token, profile=None):
+    def session_response(token, profile=None, owner=None):
         data = {"authenticated": True}
         if profile is not None:
             data.update(profile=profile, access=state.digest("browser", token))
+        if owner is not None:
+            data["favorites_scope"] = state.digest("favorites", owner)
         response = JSONResponse(data)
         response.set_cookie(COOKIE, token, max_age=86400, httponly=True,
                             secure=bool(state.origin), samesite="lax")
@@ -180,11 +182,11 @@ def create_app(store=None, api=None):
                                  (digest, state.now())).fetchone()
             if session and session["owner"] == owner:
                 if state.demo and identities.get(digest, (None,))[0] == uid:
-                    return {"authenticated": True}
+                    return session_response(cookie, owner=owner)
                 same_launch = db.execute("SELECT 1 FROM verified_sessions WHERE token=? AND launch=?",
                                          (digest, launch)).fetchone()
                 if same_launch:
-                    return session_response(cookie, profile | {"contact": state.contact_status(db, owner)})
+                    return session_response(cookie, profile | {"contact": state.contact_status(db, owner)}, owner)
             if not db.execute("INSERT OR IGNORE INTO seen VALUES(?,?)", (launch, state.now() + 660)).rowcount:
                 fail(409, "replay", "Закройте и заново откройте приложение в MAX.")
             db.execute("DELETE FROM sessions WHERE token=?", (digest,))
@@ -192,14 +194,16 @@ def create_app(store=None, api=None):
             token = state.session(db, owner, "max")
             digest = state.digest("session", token)
             if not state.demo:
+                # The signed CDN URL is only used for this launch and stays out of SQLite.
+                session_profile = {key: value for key, value in profile.items() if key != "avatar_url"}
                 db.execute("INSERT INTO verified_sessions VALUES(?,?,?)",
-                           (digest, seal(state.contacts_cipher, profile | {"uid": uid}), launch))
-                return session_response(token, profile | {"contact": state.contact_status(db, owner)})
+                           (digest, seal(state.contacts_cipher, session_profile | {"uid": uid}), launch))
+                return session_response(token, profile | {"contact": state.contact_status(db, owner)}, owner)
             for key, value in list(identities.items()):
                 if value[1] <= state.now():
                     identities.pop(key, None)
             identities[digest] = (uid, state.now() + 86400)
-            return session_response(token)
+            return session_response(token, owner=owner)
 
     class ContactUpdate(BaseModel):
         model_config = ConfigDict(extra="forbid")
@@ -289,7 +293,7 @@ def create_app(store=None, api=None):
                 result = bot.handle(state, db, update)
         if result and api:
             uid, callback_id, text, buttons, *edit = result
-            if callback_id and edit and edit[0]:
+            if callback_id and text and edit and edit[0]:
                 if await api.ack(callback_id, text, buttons):
                     return {"ok": True}
                 LOG.warning("MAX callback card update failed")
@@ -307,7 +311,10 @@ def create_app(store=None, api=None):
     def frontend(path: str):
         if path not in {"", "home", "services", "booking", "profile"} or not (dist / "index.html").is_file():
             fail(404, "not_found", "Страница не найдена.")
-        return FileResponse(dist / "index.html")
+        avatar_sources = " ".join(f"https://{host}" for host in sorted(state.avatar_hosts))
+        return FileResponse(dist / "index.html", headers={
+            "Content-Security-Policy": f"img-src 'self' https://max.ru https://*.max.ru {avatar_sources}".rstrip(),
+        })
 
     return app
 

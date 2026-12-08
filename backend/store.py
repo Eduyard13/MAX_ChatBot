@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet
@@ -151,7 +151,11 @@ class Store:
             raise ValueError("Invalid live horizon or retention")
         self.production = bool(not self.demo and self.admin_enabled and self.contacts_cipher
                                and flag("LIVE_CONTACTS_ENABLED") and flag("LIVE_INFRASTRUCTURE_APPROVED"))
-        self.test_accounts = {int(value) for value in os.getenv("TEST_MAX_USER_IDS", "").split(",")
+        self.avatar_hosts = {value.strip().lower() for value in os.getenv("MAX_AVATAR_HOSTS", "").split(",")
+                             if re.fullmatch(r"[a-z0-9.-]+", value.strip().lower())}
+        test_accounts = os.getenv("TEST_MAX_USER_IDS", "").strip()
+        self.test_id_collection = test_accounts == "collect"
+        self.test_accounts = {int(value) for value in test_accounts.split(",")
                               if value.strip().isascii() and value.strip().isdecimal()}
 
     def can_book(self, uid=None):
@@ -226,9 +230,25 @@ class Store:
             age = self.now() - int(values["auth_date"])
             if type(uid) is not int or uid <= 0 or not -30 <= age <= 600 or not hmac.compare_digest(expected.encode(), signature.encode()):
                 raise ValueError
-            return uid, signature, self.profile(user)
+            return uid, signature, self.profile(user) | {"avatar_url": self.avatar_url(user.get("photo_url"))}
         except (ValueError, KeyError, TypeError):
             fail(401, "invalid_max", "Не удалось проверить вход через MAX.")
+
+    def avatar_url(self, value):
+        if not isinstance(value, str) or not 1 <= len(value) <= 2048:
+            return None
+        if any(ord(char) <= 32 or ord(char) == 127 for char in value) or "\\" in value:
+            return None
+        try:
+            url = urlsplit(value)
+            host = url.hostname or ""
+            allowed = host == "max.ru" or host.endswith(".max.ru") or host in self.avatar_hosts
+            if (url.scheme == "https" and allowed and url.username is None and url.password is None
+                    and url.port in (None, 443) and url.path.startswith("/") and not url.fragment):
+                return value
+        except ValueError:
+            pass
+        return None
 
     @staticmethod
     def profile(user):
@@ -442,8 +462,9 @@ class Store:
         if action == "accept":
             self.reminder(db, row["id"], revision, new_visit, route)
         binding = db.execute("SELECT id FROM admin WHERE revoked IS NULL AND tested IS NOT NULL").fetchone()
-        if binding and self.admin_enabled and action in {"accept", "request_other", "move", "cancel"}:
-            self.enqueue(db, row["id"], "admin_" + action, version, now, "queued", binding["id"])
+        if binding and self.admin_enabled:
+            kind = "admin_client_cancel" if action == "cancel" else ("admin_cancel" if action == "admin_cancel" else "admin_" + action)
+            self.enqueue(db, row["id"], kind, version, now, "queued", binding["id"])
         client_kind = {
             "confirm": "client_confirmed", "accept": "client_confirmed", "propose": "client_proposed",
             "request_other": "client_request_other", "move": "client_move", "reject": "client_rejected",

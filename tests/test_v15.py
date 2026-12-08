@@ -19,8 +19,8 @@ TOKEN = "fixture-max-token"
 PHONE = "+79990000001"
 
 
-def sign(uid, first="Анна", last="Проверочная", salt="one"):
-    fields = {"user": json.dumps({"id": uid, "first_name": first, "last_name": last}),
+def sign(uid, first="Анна", last="Проверочная", salt="one", avatar=None):
+    fields = {"user": json.dumps({"id": uid, "first_name": first, "last_name": last, "photo_url": avatar}),
               "auth_date": str(NOW), "start_param": salt}
     key = hmac.digest(b"WebAppData", TOKEN.encode(), "sha256")
     body = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
@@ -136,6 +136,8 @@ def test_native_actions_and_terminal_delivery(tmp_path, monkeypatch):
         accept = client_buttons(store, row)[0][0]["payload"]
         assert not handle_action(store, db, 43, store.owner(43), accept)[2]
     asyncio.run(dispatch(store, mock))
+    assert "Предложено другое время" in mock.edited[-1][1]
+    asyncio.run(dispatch(store, mock))
     assert "предлагает" in mock.sent[-1][1]
     with store.connect(True) as db:
         assert handle_action(store, db, 42, owner, accept)[2]
@@ -202,3 +204,140 @@ def test_reject_draft_and_same_specialist_conflict(tmp_path, monkeypatch):
         assert handle_action(store, db, 310, admin, draft[1][0][0]["payload"])[2]
         assert store.find(db, owner, second["id"])["status"] == "rejected"
         assert db.execute("SELECT COUNT(*) FROM outbox WHERE kind='client_rejected'").fetchone()[0] == 1
+
+
+def test_avatar_allowlist_and_stable_favorites_scope(tmp_path, monkeypatch):
+    store = live(tmp_path, monkeypatch)
+    store.avatar_hosts = {"cdn.example.test"}
+    good = "https://cdn.max.ru/avatar.png?signature=example"
+    with TestClient(create_app(store)) as client:
+        for index, value in enumerate([
+            good, "https://cdn.example.test/user/photo.png", "http://cdn.max.ru/p.png",
+            "https://cdn.max.ru.evil.test/p.png", "https://user@cdn.max.ru/p.png",
+            "https://cdn.max.ru:9000/p.png", "https://unapproved.example.test/p.png",
+            "https://cdn.max.ru\\@evil.test/p.png", "https://cdn.max.ru/p.png#fragment",
+        ]):
+            data = client.post("/api/auth/max", json={"init_data": sign(42, avatar=value, salt=str(index))},
+                               headers=ORIGIN).json()
+            scope = data["favorites_scope"]
+            if index == 0:
+                first_scope = scope
+            assert scope == first_scope
+            assert data["profile"]["avatar_url"] == (value if index in {0, 1} else None)
+        other = client.post("/api/auth/max", json={"init_data": sign(43, avatar=good)}, headers=ORIGIN).json()
+        assert other["favorites_scope"] != first_scope
+    with store.connect() as db:
+        encrypted = db.execute("SELECT profile FROM verified_sessions").fetchone()[0]
+        assert "avatar_url" not in store.contacts_cipher.decrypt(encrypted.encode()).decode()
+
+
+def test_staging_test_id_requires_private_verified_dialog_and_collection_mode(tmp_path):
+    store = Store(tmp_path / "staging.sqlite3", clock=lambda: NOW)
+    store.initialize()
+    store.updates = "webhook"
+    store.webhook = "test-staging-only-webhook"
+    store.test_accounts.clear()
+    store.test_id_collection = True
+    update = {"update_type": "message_created", "message": {
+        "sender": {"user_id": 42, "is_bot": False},
+        "recipient": {"chat_type": "dialog"}, "body": {"mid": "m1", "text": "/test_id"},
+    }}
+    mock = FakeMax()
+    with TestClient(create_app(store, mock)) as client:
+        assert client.post("/webhooks/max", json=update).status_code == 403
+        headers = {"X-Max-Bot-Api-Secret": store.webhook}
+        assert client.post("/webhooks/max", json=update, headers=headers).is_success
+        assert mock.sent[-1][0] == 42 and mock.sent[-1][1].endswith("42")
+        update["message"]["recipient"]["chat_type"] = "chat"
+        assert client.post("/webhooks/max", json=update, headers=headers).is_success
+        assert len(mock.sent) == 1
+        store.test_accounts = {310}
+        store.test_id_collection = False
+        update["message"]["recipient"]["chat_type"] = "dialog"
+        update["message"]["body"]["mid"] = "m2"
+        assert client.post("/webhooks/max", json=update, headers=headers).is_success
+        assert "42" not in mock.sent[-1][1]
+
+
+def test_admin_card_updates_propose_confirm_cancel_and_fallback(tmp_path, monkeypatch):
+    store = live(tmp_path, monkeypatch)
+    owner = store.owner(42)
+    admin = store.owner(310)
+    mock = FakeMax()
+
+    def create(num):
+        with store.connect(True) as db:
+            return store.create(db, owner, Booking(**payload(
+                contact_name="Имя <клиента>", contact_phone=PHONE, contact_consent=True,
+                idempotency_key=f"admin-card-{num:03d}")), "mini_app", 42, {"display_name": "Анна <MAX>"})
+
+    def assert_full(card, status, time):
+        assert all(field in card for field in (
+            "Имя &lt;клиента&gt;", "max://user/42", "Анна &lt;MAX&gt;", PHONE,
+            "Стрижка женская", "3 500 ₽", time, status, "Москва",
+        ))
+
+    row = create(1)
+    asyncio.run(dispatch(store, mock))
+    with store.connect(True) as db:
+        buttons = admin_buttons(store, row, 1)
+        result = handle_action(store, db, 310, admin, buttons[0][0]["payload"])
+        assert result == (None, None, True)
+    asyncio.run(dispatch(store, mock))
+    assert_full(mock.edited[-1][1], "Подтверждена", "14:00")
+    assert mock.edited[-1][3] == "html"
+    assert mock.edited[-1][2][-1][0]["text"] == "Отменить запись"
+    with store.connect(True) as db:
+        cancel = mock.edited[-1][2][-1][0]["payload"]
+        draft = handle_action(store, db, 310, admin, cancel)
+        handle_action(store, db, 310, admin, draft[1][0][0]["payload"])
+    asyncio.run(dispatch(store, mock))
+    assert_full(mock.edited[-1][1], "Отменена", "14:00")
+    assert not mock.edited[-1][2]
+
+    row = create(2)
+    asyncio.run(dispatch(store, mock))
+    with store.connect(True) as db:
+        buttons = admin_buttons(store, row, 1)
+        handle_action(store, db, 310, admin, buttons[1][0]["payload"])
+        draft = bot.admin_time(store, db, 1, "2026-12-10 16:00")
+        handle_action(store, db, 310, admin, draft[1][0][0]["payload"])
+    mock.edit_result = "fallback"
+    asyncio.run(dispatch(store, mock))
+    assert mock.sent[-1][0] == "310"
+    assert_full(mock.sent[-1][1], "Предложено другое время", "16:00")
+    with store.connect(True) as db:
+        reject = mock.sent[-1][2][-1][0]["payload"]
+        draft = handle_action(store, db, 310, admin, reject)
+        handle_action(store, db, 310, admin, draft[1][0][0]["payload"])
+    mock.edit_result = "sent"
+    asyncio.run(dispatch(store, mock))
+    assert_full(mock.edited[-1][1], "Отклонена", "16:00")
+    assert not mock.edited[-1][2]
+
+
+def test_max_edit_card_contract():
+    import httpx
+    from backend.max_api import MaxAPI
+
+    requests = []
+    replies = [(200, {"success": True}), (404, {}), (429, {})]
+
+    def respond(request):
+        requests.append(request)
+        status, body = replies.pop(0)
+        return httpx.Response(status, json=body, headers={"Retry-After": "75"})
+
+    async def verify():
+        api = MaxAPI.__new__(MaxAPI)
+        async with httpx.AsyncClient(base_url="https://max.test", transport=httpx.MockTransport(respond)) as client:
+            api.client = client
+            assert await api.edit_card("card-id", "Карточка", [], "html") == ("sent", None, "card-id")
+            assert await api.edit_card("card-id", "Карточка", [], "html") == ("fallback", None, None)
+            assert await api.edit_card("card-id", "Карточка", [], "html") == ("retry", "429", 75)
+        assert all(request.method == "PUT" and request.url.params["message_id"] == "card-id" for request in requests)
+        assert json.loads(requests[0].content) == {
+            "text": "Карточка", "attachments": [], "format": "html", "notify": False,
+        }
+
+    asyncio.run(verify())

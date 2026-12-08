@@ -190,6 +190,13 @@ def handle(store, db, update):
         return None
     text = text.strip()[:500] if isinstance(text, str) else ""
     cb_id = callback.get("callback_id")
+    if (text == "/test_id" and kind == "message_created" and store.demo
+            and store.updates == "webhook" and store.test_id_collection):
+        try:
+            store.limit(db, "test_id:" + owner, 3, 3600)
+        except HTTPException:
+            return None
+        return uid, None, f"Ваш ID для списка тестового доступа: {uid}", None
     if text.startswith("/admin_bind "):
         code = os.getenv("ADMIN_PAIRING_CODE", "")
         try:
