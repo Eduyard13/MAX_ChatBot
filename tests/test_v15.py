@@ -170,7 +170,7 @@ def test_migrate_v2_fixture_without_losing_state(tmp_path):
     store.initialize()
     store.initialize()
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert [row["status"] for row in db.execute("SELECT status FROM bookings ORDER BY id")] == [
             "requested","confirmed","cancelled"]
@@ -286,9 +286,9 @@ def test_admin_card_updates_propose_confirm_cancel_and_fallback(tmp_path, monkey
     asyncio.run(dispatch(store, mock))
     assert_full(mock.edited[-1][1], "Подтверждена", "14:00")
     assert mock.edited[-1][3] == "html"
-    assert mock.edited[-1][2][-1][0]["text"] == "Отменить запись"
+    assert mock.edited[-1][2][-2][0]["text"] == "Отменить запись"
     with store.connect(True) as db:
-        cancel = mock.edited[-1][2][-1][0]["payload"]
+        cancel = mock.edited[-1][2][-2][0]["payload"]
         draft = handle_action(store, db, 310, admin, cancel)
         handle_action(store, db, 310, admin, draft[1][0][0]["payload"])
     asyncio.run(dispatch(store, mock))
@@ -306,7 +306,7 @@ def test_admin_card_updates_propose_confirm_cancel_and_fallback(tmp_path, monkey
     assert mock.sent[-1][0] == "310"
     assert_full(mock.sent[-1][1], "Предложено другое время", "16:00")
     with store.connect(True) as db:
-        reject = mock.sent[-1][2][-1][0]["payload"]
+        reject = mock.sent[-1][2][-2][0]["payload"]
         draft = handle_action(store, db, 310, admin, reject)
         handle_action(store, db, 310, admin, draft[1][0][0]["payload"])
     mock.edit_result = "sent"

@@ -45,7 +45,7 @@ for (const width of [320, 375, 390, 480]) {
     await capture("booking");
     await page.getByRole("button", { name: "Отправить заявку" }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
-    await page.getByRole("button", { name: "Подтвердить заявку" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Отправить заявку" }).click();
     await expect(
       page.getByRole("heading", { name: "Тестовая заявка создана" }),
     ).toBeVisible();

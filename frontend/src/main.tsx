@@ -47,6 +47,7 @@ type Entry = {
   held_at?: string | null;
   notifications: string;
 };
+type Preferences = { contact: boolean; notifications: boolean };
 type Contact = { masked: string; verified: boolean };
 type Profile = { display_name: string; first_name: string; last_name: string; contact: Contact | null; avatar_url?: string | null; avatar_status?: "available" | "blocked_source" | "not_provided" };
 let access = "";
@@ -138,7 +139,7 @@ function initialRoute(): Route {
     bridge()?.initDataUnsafe?.start_param ||
     new URLSearchParams(location.search).get("startapp") ||
     location.pathname.slice(1);
-  if (value === "admin" || /^admin_[0-9a-f]{16}$/.test(value)) return "admin";
+  if (value === "admin" || /^adminv?_[0-9a-f]{16}$/.test(value)) return "admin";
   return tabs.find((tab) => tab.id === value)?.id || "home";
 }
 
@@ -147,7 +148,7 @@ function App() {
   const [isAdmin, setIsAdmin] = useState(false);
   const administratorOpened = useRef("");
   const launchTarget = bridge()?.initDataUnsafe?.start_param || "";
-  const adminBooking = /^admin_([a-f0-9]{16})$/.exec(launchTarget)?.[1];
+  const adminBooking = /^adminv?_([a-f0-9]{16})$/.exec(launchTarget)?.[1];
   const [catalog, setCatalog] = useState<Catalog>();
   const [media, setMedia] = useState<{
     photos: Photo[];
@@ -158,7 +159,8 @@ function App() {
   const [profile, setProfile] = useState<Profile>();
   const [contactEdit, setContactEdit] = useState(false);
   const [manualPhone, setManualPhone] = useState(false);
-  const [useSaved, setUseSaved] = useState(false);
+  const [preferences, setPreferences] = useState<Preferences>({ contact: false, notifications: false });
+  const [requestPermission, setRequestPermission] = useState(false);
   const [favoritesScope, setFavoritesScope] = useState("");
   const [favorites, setFavorites] = useState<string[]>([]);
   const [failedAvatar, setFailedAvatar] = useState("");
@@ -176,8 +178,7 @@ function App() {
   const [validSlot, setValidSlot] = useState(false);
   const [flexible, setFlexible] = useState(false);
   const [summary, setSummary] = useState(false);
-  const [consent, setConsent] = useState(false);
-  const [contactConsent, setContactConsent] = useState(false);
+
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [proof, setProof] = useState<{ authDate: string; hash: string }>();
@@ -228,6 +229,8 @@ function App() {
     pending.current = false;
     draft.current = {key: crypto.randomUUID(), signature: ""};
     setReady(false);
+    setPreferences({contact: false, notifications: false});
+    setRequestPermission(false);
     setIsAdmin(false);
     setEntries([]);
     setSelected(undefined);
@@ -236,12 +239,9 @@ function App() {
     setSummary(false);
     setSuccess(undefined);
     setContactEdit(false);
-    setUseSaved(false);
     setName("");
     setPhone("");
     setProof(undefined);
-    setConsent(false);
-    setContactConsent(false);
     setProfile(undefined);
     setLoading(true);
     setError("");
@@ -274,6 +274,7 @@ function App() {
             if (!launchTarget || launchTarget.startsWith("admin")) setRoute("admin");
           }
           setProfile(session.profile);
+          if (session.profile) setPreferences(await api<Preferences>("/api/profile/preferences"));
           setName(session.profile?.display_name || "");
           const scope = session.favorites_scope || "";
           setFavoritesScope(scope);
@@ -390,6 +391,40 @@ function App() {
     const previous = entry.requested_at?.slice(0, 10) || today();
     setDate(previous < today() ? today() : previous);
   }
+  async function savePreferences(change: Partial<Preferences>) {
+    if (pending.current) return;
+    const generation = sessionGeneration;
+    pending.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await api<Preferences>("/api/profile/preferences", "POST", change);
+      setPreferences(updated);
+      if (requestPermission && updated.contact) {
+        setRequestPermission(false);
+        if (route === "booking" && service) setSummary(true);
+      }
+      if (change.notifications === false) { setOff(false); await load(); }
+    } catch (reason) { report(reason); }
+    finally {
+      if (generation === sessionGeneration) { pending.current = false; setBusy(false); }
+    }
+  }
+
+  function beginSummary() {
+    setError("");
+    if (!demo && !editing && !preferences.contact) setRequestPermission(true);
+    else setSummary(true);
+  }
+
+  function editPhone() {
+    setError("");
+    setPhone("");
+    setProof(undefined);
+    setManualPhone(false);
+    setContactEdit(true);
+  }
+
   async function submit() {
     if (!service || pending.current) return;
     setError("");
@@ -407,13 +442,11 @@ function App() {
         const payload = {
           ...schedule,
           service_id: service.id,
-          notification_consent: consent,
           ...(!demo
             ? {
                 contact_name: name,
-                ...(useSaved ? { use_saved_contact: true } : { contact_phone: phone }),
-                contact_consent: contactConsent,
-                ...(proof ? { contact_proof: proof } : {}),
+                use_saved_contact: true,
+                use_profile_preferences: true,
               }
             : {}),
         };
@@ -426,17 +459,12 @@ function App() {
         });
       }
       setSuccess(result);
-      if (profile && !editing && phone)
-        setProfile({...profile, contact: {masked: "••• " + phone.replace(/\D/g, "").slice(-4), verified: Boolean(proof)}});
       setSummary(false);
       setEditing(undefined);
       setName(profile?.display_name || "");
       setPhone("");
       setProof(undefined);
-      setUseSaved(false);
-      setContactConsent(false);
-      setConsent(false);
-      draft.current = { key: crypto.randomUUID(), signature: "" };
+            draft.current = { key: crypto.randomUUID(), signature: "" };
       window.scrollTo(0, 0);
     } catch (reason) {
       report(reason);
@@ -503,7 +531,6 @@ function App() {
         proof: {authDate: String(result.authDate), hash: result.hash},
       });
       setProfile(current => current && {...current, contact});
-      setUseSaved(Boolean(contact));
       setPhone("");
       setProof(undefined);
       setContactEdit(false);
@@ -616,7 +643,7 @@ function App() {
 
   if (route === "admin") {
     return <div className="app">
-      {ready && isAdmin ? <Admin api={api} bookingId={adminBooking} horizon={demo ? 6 : horizon}
+      {ready && isAdmin ? <Admin api={api} bookingId={adminBooking} proposeOnOpen={launchTarget.startsWith("admin_")} demo={demo} horizon={demo ? 6 : horizon}
         services={catalog?.services || []} toClient={() => go("home")} /> :
         <main className="admin-page"><h1>Управление записями</h1>
           <p>{loading ? "Проверяем права…" : "Управление записями доступно администратору."}</p>
@@ -1020,7 +1047,7 @@ function App() {
                 <button
                   className="primary"
                   disabled={!ready || (!flexible && !validSlot)}
-                  onClick={() => setSummary(true)}
+                  onClick={beginSummary}
                 >
                   <CalendarDays />
                   {editing ? "Проверить перенос" : "Отправить заявку"}
@@ -1107,10 +1134,19 @@ function App() {
                 </p>
               </details>
               {ready && <h3>Настройки уведомлений</h3>}
-              {ready && <button onClick={() => setOff(true)}>
-                Отключить уведомления
-                <ChevronRight size={16} />
-              </button>}
+              {ready && !demo && <>
+                <p className="caption">{preferences.notifications ? "Уведомления в MAX включены" : "Уведомления в MAX выключены"}</p>
+                <button disabled={busy} onClick={() => preferences.notifications ? setOff(true) :
+                  void savePreferences({notifications: true})}>
+                  {preferences.notifications ? "Отключить уведомления" : "Включить уведомления"}
+                  <ChevronRight size={16} />
+                </button>
+                <button disabled={busy} onClick={() => preferences.contact ?
+                  void savePreferences({contact: false}) : setRequestPermission(true)}>
+                  {preferences.contact ? "Отозвать разрешение на передачу контакта" : "Разрешить передачу контакта Елене"}
+                  <ChevronRight size={16} />
+                </button>
+              </>}
             </section>
           </>
         )}
@@ -1153,7 +1189,7 @@ function App() {
           </>,
         )}
       {contactEdit && modal("Контактный телефон", () => {if (!busy) {setPhone(""); setProof(undefined); setContactEdit(false);}}, <>
-        <p>Добавьте номер для связи по вашим заявкам. Согласие на передачу Елене запрашивается при оформлении заявки.</p>
+        <p>Добавьте номер для связи по вашим заявкам. Номер используется только для согласования визита.</p>
         {phoneField}
         {error && <p className="error">{error}</p>}
         <button className="primary" disabled={!phone || busy} onClick={() => void updateContact()}>Сохранить номер</button>
@@ -1161,91 +1197,42 @@ function App() {
           if (window.confirm("Удалить сохранённый телефон и контактные данные из заявок?")) void updateContact(true);
         }}>Удалить контакт</button>}
       </>)}
-      {summary &&
-        service &&
-        modal(
-          editing ? "Проверка переноса" : "Проверьте заявку",
-          () => {
-            if (!busy) setSummary(false);
-          },
-          <>
-            <p>
-              <strong>{service.name}</strong> · {service.display_price}
-            </p>
-            <p>
-              {flexible ? "Подберём вместе" : date + " · " + slot + " (Москва)"}
-            </p>
-            <p>
-              {demo
-                ? "Тестовая заявка с синтетическим контактом."
-                : "Елена согласует желаемое время вручную."}
-            </p>
-            {!demo && !editing && (
-              <>
-                <label className="field">
-                  Ваше имя
-                  <input
-                    value={name}
-                    onChange={(event) => setName(event.target.value)}
-                    maxLength={80}
-                  />
-                </label>
-                <p>Номер нужен Елене, чтобы связаться с вами и согласовать визит.</p>
-                {profile?.contact && <label className="checkbox">
-                  <input type="checkbox" checked={useSaved} onChange={(event) => {
-                    setUseSaved(event.target.checked); setPhone(""); setProof(undefined);
-                  }} />
-                  Использовать сохранённый номер {profile.contact.masked}
-                </label>}
-                {!useSaved && phoneField}
-                <label className="checkbox">
-                  <input
-                    type="checkbox"
-                    checked={contactConsent}
-                    onChange={(event) =>
-                      setContactConsent(event.target.checked)
-                    }
-                  />
-                  Согласен(на) передать имя и телефон Елене Крупской для
-                  согласования визита
-                </label>
-              </>
-            )}
-            {!editing && (
-              <label className="checkbox">
-                <input
-                  type="checkbox"
-                  checked={consent}
-                  onChange={(event) => setConsent(event.target.checked)}
-                />
-                Получать обновления записи и напоминание в MAX
-              </label>
-            )}
-            <small>
-              Для личных уведомлений начните диалог с ботом. Статус заявки
-              всегда доступен в профиле.
-            </small>
-            {error && (
-              <p className="error" role="alert">
-                {error}
-              </p>
-            )}
-            <button
-              className="primary"
-              disabled={
-                busy ||
-                (!demo && !editing && (!contactConsent || !name || (!phone && !useSaved)))
-              }
-              onClick={() => void submit()}
-            >
-              {busy
-                ? "Сохраняем…"
-                : editing
-                  ? "Сохранить перенос"
-                  : "Подтвердить заявку"}
-            </button>
-          </>,
-        )}
+      {requestPermission && modal("Контакт для записи", () => {if (!busy) setRequestPermission(false);}, <>
+        <p>Разрешите передать ваше имя и телефон Елене Крупской, чтобы она могла согласовать визит. Разрешение сохранится для следующих заявок.</p>
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="primary" disabled={busy} onClick={() => void savePreferences({contact: true})}>
+          Разрешить передачу контакта
+        </button>
+        <button disabled={busy} onClick={() => setRequestPermission(false)}>Не сейчас</button>
+      </>)}
+      {summary && !contactEdit && service && modal(
+        editing ? "Проверка переноса" : "Проверьте заявку",
+        () => { if (!busy) setSummary(false); },
+        <div className="booking-review">
+          <div className="review-service"><strong>{service.name}</strong><span>{service.display_price}</span></div>
+          <dl>
+            <div><dt>Визит</dt><dd>{flexible ? "Время подберём вместе" :
+              readable.format(new Date(date + "T" + slot + ":00+03:00")) + " (Москва)"}</dd></div>
+            <div><dt>Мастер</dt><dd>{service.specialist_id ? specialist.name : "Мастер уточняется"}</dd></div>
+          </dl>
+          {!demo && !editing && <>
+            <label className="field">Ваше имя
+              <input autoComplete="name" value={name} onChange={event => setName(event.target.value)} maxLength={80} />
+            </label>
+            <div className="review-contact">
+              <div><small>Телефон</small><strong>{profile?.contact?.masked || "Номер не добавлен"}</strong></div>
+              <button onClick={editPhone}>{profile?.contact ? "Изменить" : "Добавить номер"}</button>
+            </div>
+          </>}
+          <p>Елена подтвердит вашу запись. Информация о визите будет доступна в личном кабинете.</p>
+          {demo && <small className="caption">Проверка записи без бронирования</small>}
+          {error && <p className="error" role="alert">{error}</p>}
+          <button className="primary" disabled={busy || (!demo && !editing && (!name.trim() || !profile?.contact))}
+            onClick={() => void submit()}>
+            {busy ? "Сохраняем…" : editing ? "Сохранить перенос" : "Отправить заявку"}
+          </button>
+        </div>,
+      )}
       {selected &&
         modal(
           selected.service_name,
@@ -1307,24 +1294,11 @@ function App() {
             </button>
           </>,
         )}
-      {off &&
-        modal(
-          "Отключить уведомления?",
-          () => setOff(false),
-          <button
-            className="primary"
-            onClick={() =>
-              void api("/api/notifications/off", "POST", {})
-                .then(() => {
-                  setOff(false);
-                  void load();
-                })
-                .catch(report)
-            }
-          >
-            Отключить
-          </button>,
-        )}
+      {off && modal("Отключить уведомления?", () => setOff(false),
+        <button className="primary" disabled={busy} onClick={() => void savePreferences({ notifications: false })}>
+          Отключить
+        </button>,
+      )}
       {photo &&
         modal(
           "Работа студии",

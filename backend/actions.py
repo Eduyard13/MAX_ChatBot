@@ -32,8 +32,11 @@ def admin_buttons(store, row, binding):
         "confirmed": ("propose", "admin_cancel"), "proposed": ("reject",),
     }.get(row["status"], ())
     from .max_api import app_button
-    return [[app_button(ADMIN_ACTIONS[action], "admin_" + row["id"]) if action == "propose"
+    buttons = [[app_button(ADMIN_ACTIONS[action], "admin_" + row["id"]) if action == "propose"
              else action_button(store, row, "a1", binding, action, ADMIN_ACTIONS[action])] for action in choices]
+    if choices:
+        buttons.append([app_button("Открыть заявку", "adminv_" + row["id"])])
+    return buttons
 
 
 def client_buttons(store, row):
@@ -74,7 +77,7 @@ def handle_action(store, db, uid, owner, payload):
     except HTTPException as error:
         if scope == "a1" and error.detail["code"] == "setup_required":
             from .max_api import app_button
-            return error.detail["message"], [[app_button("Открыть заявку", "admin_" + bid)]], False
+            return error.detail["message"], [[app_button("Открыть заявку", "adminv_" + bid)]], False
         return error.detail["message"], None, False
 
 

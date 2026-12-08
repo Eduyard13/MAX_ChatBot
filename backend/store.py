@@ -68,6 +68,7 @@ class Booking(Schedule):
     notification_consent: bool = False
     contact_consent: bool = False
     use_saved_contact: bool = False
+    use_profile_preferences: bool = False
     contact_name: str | None = Field(default=None, max_length=80)
     contact_phone: str | None = Field(default=None, max_length=30)
     contact_proof: ContactProof | None = None
@@ -344,6 +345,84 @@ class Store:
             status, error = "skipped", "too_close"
         self.enqueue(db, bid, "client_reminder", revision, due, status, error=error)
 
+    def preferences(self, db, owner):
+        row = db.execute("SELECT * FROM profile_permissions WHERE owner=?", (owner,)).fetchone()
+        return {"contact": bool(row and row["contact_at"]), "notifications": bool(row and row["notifications_at"])}
+
+    def set_preferences(self, db, owner, *, contact=None, notifications=None, uid=None):
+        db.execute("INSERT OR IGNORE INTO profile_permissions(owner) VALUES(?)", (owner,))
+        if contact is not None:
+            db.execute("UPDATE profile_permissions SET contact_at=? WHERE owner=?",
+                       (self.now() if contact else None, owner))
+        if notifications is not None:
+            db.execute("UPDATE profile_permissions SET notifications_at=? WHERE owner=?",
+                       (self.now() if notifications else None, owner))
+            if not notifications:
+                self.revoke_route(db, owner)
+            elif uid and self.cipher and db.execute(
+                    "SELECT 1 FROM dialogs WHERE owner=? AND expires>?", (owner, self.now())).fetchone():
+                now = self.now()
+                for row in db.execute("""SELECT * FROM bookings WHERE owner=? AND mode=? AND expires>?
+                                         AND status IN ('requested','confirmed','proposed')""",
+                                      (owner, self.mode, now)).fetchall():
+                    visit = row["held_start"] or row["requested_at"]
+                    if visit and visit <= now:
+                        continue
+                    db.execute("INSERT OR IGNORE INTO routes VALUES(?,?,?,?,?)",
+                               (row["id"], self.cipher.encrypt(str(uid).encode()).decode(), now, 1, row["expires"]))
+                    if self.reminders and visit and visit > now + 120 and (row["status"] != "proposed" or row["held_start"]):
+                        due = visit - self.lead if visit - now > self.lead else now + (visit - now) // 2
+                        db.execute("""UPDATE outbox SET status='queued',due=?,error=NULL WHERE booking=?
+                                      AND kind='client_reminder' AND revision=? AND status IN ('disabled','superseded')""",
+                                   (due, row["id"], row["revision"]))
+                        self.reminder(db, row["id"], row["revision"], visit, True)
+        return self.preferences(db, owner)
+
+    def prior_request(self, db, owner, key, fingerprint):
+        existing = db.execute("SELECT * FROM bookings WHERE owner=? AND mode=? AND idem=? AND expires>?",
+                              (owner, self.mode, key, self.now())).fetchone()
+        if existing and existing["fingerprint"] != fingerprint:
+            fail(409, "idempotency_conflict", "Данные повторной заявки отличаются.")
+        return existing
+
+    def create_manual(self, db, admin, form):
+        service = SERVICES.get(form.service_id)
+        if not service:
+            fail(422, "unknown_service", "Выберите услугу из каталога.")
+        owner = self.digest("manual_owner", admin)
+        fingerprint = self.digest("manual_booking", form.model_dump_json())
+        existing = self.prior_request(db, owner, form.idempotency_key, fingerprint)
+        if existing:
+            return existing
+        now = self.now()
+        expires = now + (TTL if self.demo else self.retention * 86400)
+        visit = self.schedule(form, expires)
+        if not visit:
+            fail(422, "time_required", "Выберите конкретное время визита.")
+        allowed, windows = interval_available(db, self.mode, service, visit, now, minutes=form.minutes)
+        if not allowed or not windows["configured"]:
+            fail(409, "occupied", "Окно недоступно. Проверьте график и выберите другое время.")
+        name = " ".join(form.name.split())
+        if not name:
+            fail(422, "invalid_contact", "Укажите имя клиента.")
+        phone = self.verify_phone(form.phone, None, None)[0] if form.phone else ""
+        if self.demo and (form.phone or form.comment):
+            fail(422, "demo_contacts", "Контакты и комментарии доступны в рабочей среде.")
+        service_price = form.price_rub
+        price = f"{service_price:,} ₽".replace(",", " ") if service_price is not None else service["display_price"]
+        bid = secrets.token_hex(8)
+        db.execute("""INSERT INTO bookings(id,owner,mode,service_id,service_name,price,requested_at,status,
+                       idem,fingerprint,source,created,expires,contact_name,contact_phone,duration)
+                       VALUES(?,?,?,?,?,?,?,'confirmed',?,?,'admin',?,?,?,?,?)""",
+                   (bid, owner, self.mode, service["id"], service["name"], price, visit,
+                    form.idempotency_key, fingerprint, now, expires,
+                    "Ручной визит" if self.demo else "", "", form.minutes))
+        if not self.demo:
+            db.execute("INSERT INTO booking_contacts VALUES(?,?)", (bid, seal(self.contacts_cipher, {
+                "name": name, "phone": phone, "comment": form.comment.strip(),
+            })))
+        return self.find(db, owner, bid)
+
     def create(self, db, owner, form, source, uid=None, profile=None, trusted_phone=None):
         now = self.now()
         if not self.can_book(uid):
@@ -352,12 +431,12 @@ class Store:
         if not service:
             fail(422, "unknown_service", "Выберите услугу из каталога.")
         fingerprint = self.digest("booking", form.model_dump_json())
-        existing = db.execute("SELECT * FROM bookings WHERE owner=? AND mode=? AND idem=? AND expires>?",
-                              (owner, self.mode, form.idempotency_key, now)).fetchone()
+        existing = self.prior_request(db, owner, form.idempotency_key, fingerprint)
         if existing:
-            if existing["fingerprint"] != fingerprint:
-                fail(409, "idempotency_conflict", "Данные повторной заявки отличаются.")
             return existing
+        preferences = self.preferences(db, owner) if form.use_profile_preferences else {
+            "contact": form.contact_consent, "notifications": form.notification_consent,
+        }
         bid = secrets.token_hex(8)
         expires = now + (TTL if self.demo else self.retention * 86400)
         visit = self.schedule(form, expires)
@@ -373,7 +452,7 @@ class Store:
             if not uid or not binding or not binding["tested"]:
                 fail(503, "live_unconfigured", "Приём заявок временно недоступен.")
             name = " ".join((form.contact_name or (profile or {}).get("display_name", "")).split())[:80]
-            if not form.contact_consent or not name:
+            if not preferences["contact"] or not name:
                 fail(422, "invalid_contact", "Укажите имя и подтвердите согласие на передачу контакта.")
             if form.use_saved_contact:
                 if form.contact_phone or form.contact_proof:
@@ -392,6 +471,8 @@ class Store:
                        "profile_name": (profile or {}).get("display_name", "")}
             db_contact = seal(self.contacts_cipher, contact)
             self.save_contact(db, owner, phone, verified)
+            if not form.use_profile_preferences:
+                self.set_preferences(db, owner, contact=True, notifications=True if form.notification_consent else None)
             name, phone = "", ""
         self.limit(db, f"booking:{owner}", 8, 86400)
         if self.admin_enabled:
@@ -407,7 +488,7 @@ class Store:
         admin_status = "queued" if self.admin_enabled and binding and binding["tested"] else (
             "unconfigured" if self.admin_enabled else "disabled")
         self.enqueue(db, bid, "new_booking", 0, now, admin_status, binding["id"] if binding else None)
-        route = bool(form.notification_consent and uid and self.cipher
+        route = bool(preferences["notifications"] and uid and self.cipher
                      and (self.client_enabled or self.reminders)
                      and db.execute("SELECT 1 FROM dialogs WHERE owner=? AND expires>?", (owner, now)).fetchone())
         if route:
@@ -512,6 +593,8 @@ class Store:
             "request_other": "client_request_other", "move": "client_move", "reject": "client_rejected",
             "cancel": "client_cancelled", "admin_cancel": "client_cancelled",
         }[action]
+        if action in {"request_other", "reject"} and status == "confirmed":
+            client_kind = "client_original_retained"
         self.enqueue(db, row["id"], client_kind, version, now,
                      "queued" if route and self.client_enabled else "disabled")
         return self.find(db, row["owner"], row["id"])

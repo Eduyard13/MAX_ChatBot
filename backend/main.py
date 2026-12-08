@@ -211,6 +211,24 @@ def create_app(store=None, api=None):
             identities[digest] = (uid, state.now() + 86400)
             return session_response(token, owner=owner, admin=admin)
 
+    class Preferences(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        contact: bool | None = None
+        notifications: bool | None = None
+
+    @app.get("/api/profile/preferences")
+    def preferences(request: Request):
+        with state.connect() as db:
+            owner, _ = who(db, request)
+            return state.preferences(db, owner)
+
+    @app.post("/api/profile/preferences")
+    async def update_preferences(payload: Preferences, request: Request):
+        async with lock:
+            with state.connect(True) as db:
+                owner, uid = who(db, request)
+                return state.set_preferences(db, owner, contact=payload.contact, notifications=payload.notifications, uid=uid)
+
     @app.get("/api/profile/contact")
     def contact_status(request: Request):
         with state.connect() as db:
@@ -293,7 +311,7 @@ def create_app(store=None, api=None):
         async with lock:
             with state.connect(True) as db:
                 owner, _ = who(db, request)
-                state.revoke_route(db, owner)
+                state.set_preferences(db, owner, notifications=False)
         return {"ok": True}
 
     @app.post("/webhooks/max")

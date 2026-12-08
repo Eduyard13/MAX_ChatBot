@@ -146,6 +146,7 @@ CLIENT_TEXT = {
     "client_received": "Спасибо за выбор ELENIUM! 🤍 Заявка принята. Елена подтвердит время визита.",
     "client_confirmed": "Время визита подтверждено! 🤍",
     "client_proposed": "Елена предлагает другое время. Подойдёт ли вам?",
+    "client_original_retained": "Перенос не состоялся. Ваша первоначальная запись подтверждена и остаётся в силе.",
     "client_request_other": "Получили ваш ответ. Новое время можно указать в профиле.",
     "client_move": "Получили ваше пожелание перенести визит. Ожидайте подтверждения.",
     "client_rejected": "К сожалению, согласовать это время не получилось. Будем рады подобрать другой вариант.",
@@ -164,7 +165,7 @@ def render(store, row, job, contact):
     visit = visit_text({"requested_at": held}) if kind == "client_reminder" and held else visit_text(row)
     if is_admin(kind):
         title = "ТЕСТОВАЯ ЗАЯВКА" if demo else "Новая заявка" if kind == "new_booking" else "Изменение заявки"
-        source = "Чат-бот MAX" if row["source"] == "bot" else "Мини-приложение"
+        source = {"bot": "Чат-бот MAX", "admin": "Ручная запись"}.get(row["source"], "Мини-приложение")
         name = escape(contact.get("name") or row["contact_name"] or "—")
         profile = contact.get("profile_name")
         uid = contact.get("uid")
@@ -190,6 +191,8 @@ def render(store, row, job, contact):
     if kind == "client_reminder":
         content = ("Добрый день! 🤍 Напоминаем о согласованном визите." if row["status"] == "confirmed" or held
                    else "Напоминаем о вашей заявке 🤍 Время пока ожидает согласования.")
+    elif row["status"] == "confirmed" and kind in {"client_request_other", "client_rejected"}:
+        content = CLIENT_TEXT["client_original_retained"]
     else:
         content = CLIENT_TEXT[kind]
     if not demo and contact.get("name"):

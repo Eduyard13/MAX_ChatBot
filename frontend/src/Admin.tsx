@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Api, Calendar, DAY, dateMoscow, days, iso, today, weekOf, Windows } from "./Calendar";
+import ManualBooking, { ManualService } from "./ManualBooking";
 
 type Booking = {
   id: string; service_id: string; service_name: string; price: string; status: string;
   version: number; competing?: boolean; requested_at: string | null; held_at: string | null; duration: number | null;
-  contact_name: string; phone: string; contact_verified: boolean; mention: string | null; profile_name: string | null;
+  source?: string; comment?: string; contact_name: string; phone: string; contact_verified: boolean; mention: string | null; profile_name: string | null;
 };
 type Hours = {weekday: number; start: number; end: number};
 type Exception = {id?: number; day: string; kind: "open" | "closed" | "busy"; start: number; end: number};
@@ -25,9 +26,12 @@ function TimeSelect({ label, value, set, end }: {label: string; value: number; s
   </select></label>;
 }
 
-export default function Admin({ api, bookingId, horizon, toClient, services }: {
-  api: Api; bookingId?: string; horizon: number; toClient: () => void; services: {id: string; name: string}[];
+export default function Admin({ api, bookingId, proposeOnOpen, horizon, toClient, services, demo }: {
+  api: Api; bookingId?: string; proposeOnOpen: boolean; horizon: number; toClient: () => void; services: ManualService[]; demo: boolean;
 }) {
+  const [manual, setManual] = useState(false);
+  const listRevision = useRef(0);
+  const [bulkDays, setBulkDays] = useState<number[]>([]);
   const [view, setView] = useState<"visits" | "schedule">("visits");
   const [rows, setRows] = useState<Booking[]>([]);
   const [settings, setSettings] = useState<Settings>();
@@ -48,11 +52,29 @@ export default function Admin({ api, bookingId, horizon, toClient, services }: {
   const [durationService, setDurationService] = useState("");
   const [duration, setDuration] = useState("");
 
-  const refresh = async () => {
-    const [bookings, hours] = await Promise.all([api<Booking[]>("/api/admin/bookings"), api<Settings>("/api/admin/calendar")]);
+  const refreshList = async () => {
+    const revision = ++listRevision.current;
+    const bookings = await api<Booking[]>("/api/admin/bookings");
+    if (revision !== listRevision.current) return;
     setRows(bookings);
-    setSettings(hours);
   };
+  const refreshSettings = async () => setSettings(await api<Settings>("/api/admin/calendar"));
+  const refresh = async () => { await Promise.all([refreshList(), refreshSettings()]); };
+  useEffect(() => {
+    const refreshVisible = () => {
+      if (document.visibilityState === "visible")
+        void refreshList().catch(() => undefined);
+    };
+    const timer = window.setInterval(refreshVisible, 8000);
+    window.addEventListener("focus", refreshVisible);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      listRevision.current++;
+      clearInterval(timer);
+      window.removeEventListener("focus", refreshVisible);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
+  }, [api]);
   function chooseBooking(row: Booking) {
     setSelected(row); setDraft(undefined); setMinutes(row.duration?.toString() || "");
     setTime(""); setValid(false); setError("");
@@ -62,10 +84,10 @@ export default function Admin({ api, bookingId, horizon, toClient, services }: {
       if (bookingId) {
         const row = await api<Booking>("/api/admin/bookings/" + bookingId);
         chooseBooking(row);
-        setDraft("propose");
+        if (proposeOnOpen) setDraft("propose");
       }
     }).catch(reason => setError(reason.message));
-  }, [bookingId]);
+  }, [bookingId, proposeOnOpen]);
 
   async function perform(task: () => Promise<unknown>) {
     if (busy) return;
@@ -74,7 +96,7 @@ export default function Admin({ api, bookingId, horizon, toClient, services }: {
     finally { setBusy(false); }
   }
   async function change(action: string) {
-    if (!selected) return;
+    if (!selected || cardChanged) return;
     await perform(async () => {
       const row = await api<Booking>("/api/admin/bookings/" + selected.id, "POST", {
         action, version: selected.version,
@@ -82,9 +104,32 @@ export default function Admin({ api, bookingId, horizon, toClient, services }: {
         ...(action === "propose" ? {requested_date: proposedDay, requested_time: time} : {}),
       });
       chooseBooking(row);
+      listRevision.current++;
       setRows(current => current.map(item => item.id === row.id ? row : item));
+      void refreshList().catch(() => undefined);
     });
   }
+  function applyHours(kind: "bulk" | "break" | "off") {
+    if (!settings) return;
+    let hours = settings.hours;
+    if (kind === "bulk") {
+      hours = [...hours.filter(item => !bulkDays.includes(item.weekday)),
+        ...bulkDays.map(weekday => ({...hour, weekday}))];
+    } else if (kind === "off") {
+      hours = hours.filter(item => item.weekday !== hour.weekday);
+    } else {
+      hours = hours.flatMap(item => {
+        if (item.weekday !== hour.weekday || item.start >= hour.end || item.end <= hour.start) return [item];
+        const intervals = [];
+        if (item.start < hour.start) intervals.push({...item, end: hour.start});
+        if (item.end > hour.end) intervals.push({...item, start: hour.end});
+        return intervals;
+      });
+    }
+    setSettings({...settings, hours});
+  }
+  const currentCard = selected && rows.find(row => row.id === selected.id);
+  const cardChanged = Boolean(selected && currentCard && selected.version !== currentCard.version);
   function inPeriod(row: Booking) {
     if (period === "all") return true;
     return [row.requested_at, row.held_at].some(visit => {
@@ -107,6 +152,18 @@ export default function Admin({ api, bookingId, horizon, toClient, services }: {
     </div>
     {error && <p className="error" role="alert">{error}</p>}
     {view === "visits" && <>
+      {!manual && <button className="primary" onClick={() => {setManual(true); setSelected(undefined); setDraft(undefined);}}>
+        Добавить запись
+      </button>}
+      {manual && <ManualBooking api={api} services={services} durations={settings?.durations || {}} horizon={horizon} demo={demo}
+        close={() => setManual(false)} done={id => {
+          setManual(false);
+          void perform(async () => {
+            const row = await api<Booking>("/api/admin/bookings/" + id);
+            chooseBooking(row);
+            await refreshList();
+          });
+        }} />}
       <div className="admin-counts">
         <div className="panel"><strong>{rows.filter(row => row.status === "requested").length}</strong><small>Новые</small></div>
         <div className="panel"><strong>{countToday}</strong><small>Сегодня</small></div>
@@ -115,8 +172,13 @@ export default function Admin({ api, bookingId, horizon, toClient, services }: {
       </div>
       {selected && <section className="panel admin-card">
         <div className="heading-row"><h2>{selected.service_name}</h2><button onClick={() => {setSelected(undefined); setDraft(undefined);}}>Закрыть</button></div>
-        <p><strong>{selected.price} · {statuses[selected.status]}</strong></p>
-        <p>{when(selected.requested_at)} · {selected.duration ? `${selected.duration} мин` : "Длительность уточняется"}</p>
+        <p><strong>{selected.price} · {statuses[currentCard?.status || selected.status]}</strong></p>
+        {cardChanged && <p className="caption">Запись изменилась. <button onClick={() => { if (currentCard) chooseBooking(currentCard); }}>
+          Загрузить актуальную карточку
+        </button></p>}
+        {selected.source === "admin" && <small>Ручная запись</small>}
+        {selected.comment && <p className="caption">Комментарий: {selected.comment}</p>}
+        <p>{when((currentCard || selected).requested_at)} · {(currentCard || selected).duration ? `${(currentCard || selected).duration} мин` : "Длительность уточняется"}</p>
         {selected.held_at && <p>Исходный визит сохранён: {when(selected.held_at)}</p>}
         <p>{selected.contact_name || "Имя не указано"}
           {selected.mention && <> · <a href={selected.mention}>{selected.profile_name || "Профиль MAX"}</a></>}
@@ -126,7 +188,7 @@ export default function Admin({ api, bookingId, horizon, toClient, services }: {
         {["requested", "confirmed", "proposed"].includes(selected.status) && <label className="field">Длительность визита, мин
           <input type="number" min={15} max={720} value={minutes} onChange={event => {setMinutes(event.target.value); setValid(false);}} />
         </label>}
-        {!draft && <div className="actions">
+        {!draft && !cardChanged && <div className="actions">
           {selected.status === "requested" && selected.requested_at && <button disabled={busy} onClick={() => void change("confirm")}>Подтвердить запись</button>}
           {["requested", "confirmed"].includes(selected.status) && <button onClick={() => {setDraft("propose"); setProposedDay(today()); setTime(""); setValid(false);}}>Предложить другое время</button>}
           {["requested", "proposed"].includes(selected.status) && <button onClick={() => setDraft("reject")}>Отклонить заявку</button>}
@@ -141,9 +203,9 @@ export default function Admin({ api, bookingId, horizon, toClient, services }: {
             date={proposedDay} selectDate={value => {setProposedDay(value); setTime(""); setValid(false);}}
             horizon={horizon} value={time} select={setTime} onValid={setValid} />
           {valid && <p>Сейчас: {when(selected.requested_at)}. Предложение: {proposedDay} · {time} (Москва).</p>}
-          <button className="primary" disabled={!valid || busy} onClick={() => void change("propose")}>Отправить предложение</button>
+          <button className="primary" disabled={!valid || busy || cardChanged} onClick={() => void change("propose")}>Отправить предложение</button>
         </>}
-        {draft && draft !== "propose" && <button className="primary" disabled={busy} onClick={() => void change(draft)}>
+        {draft && draft !== "propose" && <button className="primary" disabled={busy || cardChanged} onClick={() => void change(draft)}>
           {draft === "reject" ? "Да, отклонить заявку" : "Да, отменить запись"}
         </button>}
         {draft && <button onClick={() => {setDraft(undefined); setTime(""); setValid(false);}}>Назад без сохранения</button>}
@@ -159,7 +221,7 @@ export default function Admin({ api, bookingId, horizon, toClient, services }: {
       </div>
       {period !== "all" && <Calendar date={date} select={setDate} horizon={horizon} history />}
       <label className="field">Поиск по имени<input value={query} onChange={event => setQuery(event.target.value)} /></label>
-      <button disabled={busy} onClick={() => void perform(refresh)}>Обновить список</button>
+      <button disabled={busy} onClick={() => void perform(refreshList)}>Обновить список</button>
       {visible.map(row => <button key={row.id} className="entry panel" onClick={() => chooseBooking(row)}>
         <span><strong>{row.service_name}</strong><small>{row.contact_name} · {statuses[row.status]}</small><small>{when(row.requested_at)}</small>{row.competing && <small>Есть другие заявки на этот интервал</small>}</span>
       </button>)}
@@ -168,7 +230,12 @@ export default function Admin({ api, bookingId, horizon, toClient, services }: {
     {view === "schedule" && settings && <>
       <section className="panel">
         <h2>Рабочие часы</h2>
-        {!settings.configured && <p>График пока не задан. Клиенты могут указать пожелания времени.</p>}
+        {!settings.configured && <p>Начните с одинаковых часов для нескольких дней. Затем добавьте перерывы, выберите шаг окон и сохраните график.</p>}
+        <h3>Одинаковые часы для нескольких дней</h3>
+        <div className="week-choices" aria-label="Дни для общего графика">{days.map((name, index) =>
+          <button key={name} aria-pressed={bulkDays.includes(index)} onClick={() => setBulkDays(
+            current => current.includes(index) ? current.filter(day => day !== index) : [...current, index]
+          )}>{name}</button>)}</div>
         <label className="field">Шаг окон<select value={settings.step} onChange={event => setSettings({...settings, step: Number(event.target.value)})}>
           {[15, 30, 45, 60, 90, 120].map(value => <option key={value} value={value}>{value} мин</option>)}
         </select></label>
@@ -183,7 +250,12 @@ export default function Admin({ api, bookingId, horizon, toClient, services }: {
           <TimeSelect label="Начало рабочих часов" value={hour.start} set={start => setHour({...hour, start})} />
           <TimeSelect label="Конец рабочих часов" value={hour.end} set={end => setHour({...hour, end})} end />
         </div>
-        <button disabled={hour.start >= hour.end} onClick={() => setSettings({...settings, hours: [...settings.hours, hour]})}>Добавить рабочий интервал</button>
+        <div className="actions">
+          <button disabled={!bulkDays.length || hour.start >= hour.end} onClick={() => applyHours("bulk")}>Применить к выбранным дням</button>
+          <button disabled={hour.start >= hour.end} onClick={() => setSettings({...settings, hours: [...settings.hours, hour]})}>Добавить интервал в этот день</button>
+          <button disabled={hour.start >= hour.end} onClick={() => applyHours("break")}>Сделать перерыв</button>
+          <button onClick={() => applyHours("off")}>Сделать выходным</button>
+        </div>
         <button className="primary" disabled={busy} onClick={() => void perform(async () => {
           await api("/api/admin/calendar", "POST", {step: settings.step, hours: settings.hours}); await refresh();
         })}>Сохранить график</button>

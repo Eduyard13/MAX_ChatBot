@@ -21,6 +21,16 @@ class Action(Schedule):
     minutes: int | None = Field(default=None, ge=15, le=720)
 
 
+class Manual(Schedule):
+    service_id: str = Field(max_length=32)
+    idempotency_key: str = Field(min_length=12, max_length=80)
+    name: str = Field(min_length=1, max_length=80)
+    phone: str = Field(default="", max_length=30)
+    price_rub: int | None = Field(default=None, ge=0, le=10_000_000)
+    minutes: int = Field(ge=15, le=720)
+    comment: str = Field(default="", max_length=500)
+
+
 class Range(Payload):
     start: int = Field(ge=0, lt=1440)
     end: int = Field(gt=0, le=1440)
@@ -49,8 +59,10 @@ def admin_router(store, who, lock):
 
     def require(db, request):
         _, uid = who(db, request)
-        if not tested_binding(db, uid) or not store.admin_enabled:
+        binding = tested_binding(db, uid)
+        if not binding or not store.admin_enabled:
             fail(403, "admin_required", "Управление записями доступно администратору.")
+        return binding["id"]
 
     def booking(db, booking_id):
         row = db.execute("SELECT * FROM bookings WHERE id=? AND mode=? AND expires>?",
@@ -70,6 +82,7 @@ def admin_router(store, who, lock):
             "mention": f"max://user/{uid}" if type(uid) is int and uid > 0 else None,
             "profile_name": contact.get("profile_name"),
             "source": row["source"],
+            "comment": contact.get("comment", ""),
         }
 
     @router.get("/bookings")
@@ -91,6 +104,26 @@ def admin_router(store, who, lock):
                 for other, interval in requests.items()
             )} for row in rows]
 
+
+    @router.post("/bookings")
+    async def manual(form: Manual, request: Request):
+        async with lock:
+            with store.connect(True) as db:
+                admin = require(db, request)
+                return card(db, store.create_manual(db, admin, form))
+
+    @router.get("/availability")
+    def manual_slots(service_id: str, day: date, minutes: int, request: Request):
+        with store.connect() as db:
+            require(db, request)
+            service = SERVICES.get(service_id)
+            today = datetime.fromtimestamp(store.now(), MOSCOW).date()
+            if not service or not 15 <= minutes <= 720 or not today <= day <= today + timedelta(days=6 if store.demo else store.horizon):
+                fail(422, "invalid_range", "Укажите услугу, дату и длительность.")
+            result = availability(db, store.mode, service, day, store.now(), minutes=minutes)
+            if not result["configured"]:
+                result["times"] = []
+            return result
 
     @router.get("/bookings/{booking_id}")
     def detail(booking_id: str, request: Request):

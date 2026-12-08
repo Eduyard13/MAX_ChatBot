@@ -760,3 +760,16 @@ nav button[aria-current] svg {
 .admin-page .actions [aria-pressed=true] { border-color: #9c7951; background: #efe5d8; }
 .times button { min-height: 48px; }
 .profile-photo-status { display: block; }
+.booking-review { display: grid; gap: .75rem; }
+.booking-review dl { margin: 0; display: grid; gap: .65rem; }
+.booking-review dt, .review-contact small { color: #655142; font-size: .85rem; }
+.booking-review dd { margin: .15rem 0 0; font-weight: 500; }
+.booking-review p, .booking-review .field { margin: 0; }
+.review-service { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem; border-bottom: 1px solid #e6d8ca; padding-bottom: .75rem; }
+.review-service strong { font: 600 1.25rem Georgia, serif; }
+.review-contact { display: flex; align-items: center; justify-content: space-between; gap: .5rem; background: #f0e7dc; padding: .3rem .75rem; border-radius: .75rem; }
+.review-contact strong, .review-contact small { display: block; }
+.week-choices { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: .25rem; margin: .5rem 0; }
+.week-choices button { min-width: 0; padding: 0; border: 1px solid #dfd1c2; border-radius: .55rem; }
+.week-choices button[aria-pressed=true] { background: #d7bd9b; color: #382919; }
+.admin-page textarea { width: 100%; min-height: 4rem; resize: vertical; font: inherit; border: 1px solid #dbcdbd; border-radius: .6rem; padding: .5rem; }

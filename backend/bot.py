@@ -77,12 +77,21 @@ def advance(store, db, owner, uid, action, callback, profile, contact=None):
             nonce, separator, action = action.partition(":")
             if not separator or nonce != existing["nonce"]:
                 return None, None
+    def contact_step():
+        preferences = store.preferences(db, owner) if not store.demo else {}
+        if preferences.get("contact") and store.contact_status(db, owner) and profile.get("display_name"):
+            state.update(step="review", use_saved=True, name=profile["display_name"],
+                         phone=None, consent=preferences["notifications"])
+        else:
+            state.update(step="consent" if store.demo else "contact_consent", use_saved=False)
+
     step = state["step"]
     if action == "cancel":
         db.execute("DELETE FROM dialogs_draft WHERE owner=?", (owner,))
         return "Черновик заявки отменён.", None
     previous = {"service": "category", "date": "service", "time": "date", "contact_consent": "time",
-                "name": "contact_consent", "phone": "name", "consent": "date", "review": "consent"}
+                "name": "contact_consent", "phone": "name", "consent": "date",
+                "review": "date" if state.get("use_saved") else "consent"}
     if step == "date" and action in {"next_dates", "previous_dates"} and callback:
         state["offset"] = max(0, min((6 if store.demo else store.horizon) // 7 * 7,
                                     state.get("offset", 0) + (7 if action == "next_dates" else -7)))
@@ -96,11 +105,14 @@ def advance(store, db, owner, uid, action, callback, profile, contact=None):
     elif step == "service" and action in SERVICES and SERVICES[action]["category_id"] == state["category"]:
         state.update(service=action, step="date")
     elif step == "date" and callback and (action == "flexible" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", action)):
-        state.update(date=None if action == "flexible" else action, time=None, time_offset=0,
-                     step=("consent" if store.demo else "contact_consent") if action == "flexible" else "time")
+        state.update(date=None if action == "flexible" else action, time=None, time_offset=0, step="time")
+        if action == "flexible":
+            contact_step()
     elif step == "time" and callback and re.fullmatch(r"\d{2}:\d{2}", action):
-        state.update(time=action, step="consent" if store.demo else "contact_consent")
+        state.update(time=action)
+        contact_step()
     elif step == "contact_consent" and action == "agree":
+        store.set_preferences(db, owner, contact=True)
         state["step"] = "name"
     elif step == "name" and action == "use_name" and profile.get("display_name"):
         state.update(name=profile["display_name"], step="phone")
@@ -111,13 +123,16 @@ def advance(store, db, owner, uid, action, callback, profile, contact=None):
             state.update(phone=contact or action, phone_verified=bool(contact), step="consent")
     elif step == "consent" and action in {"yes", "no"}:
         state.update(consent=action == "yes", step="review")
+        if not store.demo:
+            store.set_preferences(db, owner, notifications=state["consent"])
     elif step == "review" and action == "submit":
         try:
             form = Booking(service_id=state["service"], requested_date=state.get("date"),
                            requested_time=state.get("time"), flexible=state.get("date") is None,
                            idempotency_key=existing["nonce"], notification_consent=state["consent"],
                            contact_name=state.get("name"), contact_phone=state.get("phone"),
-                           contact_consent=not store.demo)
+                           contact_consent=not store.demo, use_saved_contact=bool(state.get("use_saved")),
+                           use_profile_preferences=bool(state.get("use_saved")))
             row = store.create(db, owner, form, "bot", uid, profile,
                                state["phone"] if state.get("phone_verified") else None)
         except (HTTPException, ValidationError) as error:
@@ -266,7 +281,7 @@ def handle(store, db, update):
             {"type": "callback", "text": "Отключить", "payload": "notifications_off"}]]
     payload = callback.get("payload")
     if payload == "notifications_off":
-        store.revoke_route(db, owner)
+        store.set_preferences(db, owner, notifications=False)
         return uid, cb_id, "Уведомления отключены.", None
     if payload == "book_in_chat" or text == "/chat":
         response, buttons = advance(store, db, owner, uid, "/chat", False, profile)

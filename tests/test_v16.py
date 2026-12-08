@@ -172,7 +172,7 @@ def test_v3_migration_preserves_tables_and_pending_queue(tmp_path):
     store.initialize()
     store.initialize()
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
         for table in ["admin", "pairing", "sessions", "verified_sessions", "bookings", "booking_contacts", "routes", "outbox"]:
             assert db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 1
         assert db.execute("SELECT tested FROM admin").fetchone()[0] == NOW
@@ -208,3 +208,100 @@ def test_chat_phone_exchange_only_after_opt_in(tmp_path, monkeypatch):
         assert bot.handle(store, db, shared("own", 42))[3][0][0]["payload"] == "profile"
         assert store.contact_status(db, owner) == {"masked": "••• 0001", "verified": True}
         assert not db.execute("SELECT 1 FROM contact_exchanges").fetchone()
+
+
+def test_manual_booking_is_confirmed_blocks_calendar_and_has_no_recipient(tmp_path, monkeypatch):
+    store = live(tmp_path, monkeypatch)
+    with TestClient(create_app(store)) as customer, TestClient(create_app(store)) as admin:
+        _, customer_headers = auth(customer, 42)
+        response = admin.post("/api/auth/max", json={"init_data": sign(310)}, headers=ORIGIN)
+        headers = ORIGIN | {"X-Elenium-Session": response.json()["access"]}
+        body = {"service_id": "svc-001", "name": "Проверка", "phone": PHONE, "comment": "Комментарий",
+                "requested_date": DAY.isoformat(), "requested_time": "14:00", "minutes": 90,
+                "idempotency_key": "manual-booking-test", "price_rub": 4100}
+        assert customer.post("/api/admin/bookings", json=body, headers=customer_headers).status_code == 403
+        created = admin.post("/api/admin/bookings", json=body, headers=headers)
+        assert created.is_success, created.text
+        card = created.json()
+        assert (card["status"], card["price"], card["comment"], card["phone"]) == (
+            "confirmed", "4 100 ₽", "Комментарий", PHONE,
+        )
+        assert admin.post("/api/admin/bookings", json=body, headers=headers).json()["id"] == card["id"]
+        assert admin.post("/api/admin/bookings", json=body | {"idempotency_key": "manual-booking-other",
+                          "requested_time": "15:00"}, headers=headers).status_code == 409
+        assert customer.get("/api/bookings", headers=customer_headers).json() == []
+    with store.connect() as db:
+        assert not db.execute("SELECT 1 FROM outbox").fetchone()
+        assert not db.execute("SELECT 1 FROM routes").fetchone()
+        assert not db.execute("SELECT contact_phone FROM bookings").fetchone()[0]
+
+
+def test_profile_permissions_required_and_reused(tmp_path, monkeypatch):
+    store = live(tmp_path, monkeypatch)
+    store.client_enabled = store.reminders = True
+    owner = store.owner(42)
+    with store.connect(True) as db:
+        db.execute("INSERT INTO dialogs VALUES(?,?)", (owner, NOW+3600))
+    with TestClient(create_app(store)) as client:
+        _, headers = auth(client, 42)
+        assert client.post("/api/profile/contact", headers=headers, json={"phone": PHONE}).is_success
+        body = payload(use_saved_contact=True, use_profile_preferences=True)
+        assert client.post("/api/bookings", json=body, headers=headers).status_code == 422
+        assert client.post("/api/profile/preferences", json={"contact": True, "notifications": True},
+                           headers=headers).json() == {"contact": True, "notifications": True}
+        response = client.post("/api/bookings", json=body, headers=headers)
+        assert response.is_success and response.json()["notifications"] == "queued"
+        assert client.post("/api/bookings", json=body, headers=headers).json()["id"] == response.json()["id"]
+        assert client.post("/api/profile/preferences", json={"notifications": False},
+                           headers=headers).json()["notifications"] is False
+    with store.connect() as db:
+        assert not db.execute("SELECT 1 FROM routes").fetchone()
+
+
+def test_declined_reschedule_notifies_about_kept_visit_and_reminder(tmp_path, monkeypatch):
+    from backend.max_api import render
+
+    store = live(tmp_path, monkeypatch)
+    store.client_enabled = store.reminders = True
+    owner = store.owner(43)
+    with store.connect(True) as db:
+        db.execute("INSERT INTO dialogs VALUES(?,?)", (owner, NOW+3600))
+        form = Booking(**payload(contact_name="Проверка", contact_phone=PHONE, contact_consent=True, notification_consent=True))
+        row = store.create(db, owner, form, "mini_app", 43)
+        row = store.transition(db, row, "confirm", store.version(row), minutes=60)
+        old = row["requested_at"]
+        target = store.schedule(Schedule(requested_date=DAY.isoformat(), requested_time="16:00"), row["expires"])
+        row = store.transition(db, row, "propose", store.version(row), target)
+        current_reminder = db.execute("SELECT * FROM outbox WHERE kind='client_reminder' ORDER BY id DESC").fetchone()
+        assert current_reminder["due"] == old - 10800
+        db.execute("UPDATE outbox SET status='sent' WHERE id=?", (current_reminder["id"],))
+        row = store.transition(db, row, "request_other", store.version(row))
+        job = db.execute("SELECT * FROM outbox WHERE kind='client_original_retained'").fetchone()
+        message, _, _ = render(store, row, job, {})
+        assert "остаётся в силе" in message and "09.12.2026 в 14:00" in message
+        assert row["status"] == "confirmed"
+        assert db.execute("SELECT error FROM outbox WHERE kind='client_reminder' ORDER BY id DESC").fetchone()[0] == "same_visit_already_sent"
+        row = store.transition(db, row, "propose", store.version(row), target)
+        row = store.transition(db, row, "accept", store.version(row))
+        assert db.execute("SELECT due FROM outbox WHERE kind='client_reminder' AND status='queued'").fetchone()[0] == target - 10800
+        store.transition(db, row, "cancel", store.version(row))
+        assert not db.execute("SELECT 1 FROM outbox WHERE kind='client_reminder' AND status='queued'").fetchone()
+
+
+def test_v4_consent_migration_copies_existing_permissions_only(tmp_path, monkeypatch):
+    store = live(tmp_path, monkeypatch)
+    owner = store.owner(42)
+    with store.connect(True) as db:
+        db.execute("INSERT INTO dialogs VALUES(?,?)", (owner, NOW+3600))
+        store.client_enabled = True
+        form = Booking(**payload(contact_name="Проверка", contact_phone=PHONE,
+                                 contact_consent=True, notification_consent=True))
+        store.create(db, owner, form, "mini_app", 42)
+        db.execute("DROP TABLE profile_permissions")
+        db.execute("PRAGMA user_version=4")
+    store.initialize()
+    store.initialize()
+    with store.connect() as db:
+        assert store.preferences(db, owner) == {"contact": True, "notifications": True}
+        assert store.preferences(db, store.owner(43)) == {"contact": False, "notifications": False}
+        assert db.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 3
