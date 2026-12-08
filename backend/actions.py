@@ -2,11 +2,9 @@
 import hmac
 import re
 import secrets
-from datetime import datetime
 
 from fastapi import HTTPException
 
-from .store import MOSCOW, Schedule
 
 ADMIN_ACTIONS = {
     "confirm": "Подтвердить запись", "propose": "Предложить другое время",
@@ -33,7 +31,12 @@ def admin_buttons(store, row, binding):
         "requested": ("confirm", "propose", "reject") if row["requested_at"] else ("propose", "reject"),
         "confirmed": ("propose", "admin_cancel"), "proposed": ("reject",),
     }.get(row["status"], ())
-    return [[action_button(store, row, "a1", binding, action, ADMIN_ACTIONS[action])] for action in choices]
+    from .max_api import app_button
+    buttons = [[app_button(ADMIN_ACTIONS[action], "admin_" + row["id"]) if action == "propose"
+             else action_button(store, row, "a1", binding, action, ADMIN_ACTIONS[action])] for action in choices]
+    if choices:
+        buttons.append([app_button("Открыть заявку", "adminv_" + row["id"])])
+    return buttons
 
 
 def client_buttons(store, row):
@@ -65,12 +68,16 @@ def handle_action(store, db, uid, owner, payload):
     try:
         if scope == "c1" and action in CLIENT_ACTIONS and row["owner"] == owner:
             result = store.transition(db, row, action, int(version))
-            return ("Визит подтверждён." if result["status"] == "confirmed"
-                    else "Предложение отклонено. Укажите другое время в профиле."), None, True
+            return ("Визит подтверждён." if action == "accept" else
+                    "Предложение отклонено. " + ("Исходное время сохранено." if result["status"] == "confirmed"
+                                                 else "Укажите другое время в профиле.")), None, True
         if scope != "a1":
             return "Это действие недоступно.", None, False
         return admin_action(store, db, row, principal, action)
     except HTTPException as error:
+        if scope == "a1" and error.detail["code"] == "setup_required":
+            from .max_api import app_button
+            return error.detail["message"], [[app_button("Открыть заявку", "adminv_" + bid)]], False
         return error.detail["message"], None, False
 
 
@@ -79,13 +86,13 @@ def admin_action(store, db, row, binding, action):
     if action == "confirm":
         store.transition(db, row, action, version)
         return None, None, True
-    if action in {"propose", "reject", "admin_cancel"}:
+    if action == "propose":
+        from .max_api import app_button
+        return "Выберите новое время в календаре.", [[app_button("Открыть календарь", "admin_" + row["id"])]], False
+    if action in {"reject", "admin_cancel"}:
         nonce = secrets.token_hex(5)
         db.execute("INSERT OR REPLACE INTO admin_drafts VALUES(?,?,?,?,?,?,?)",
                    (binding, row["id"], version, action, None, store.now() + 900, nonce))
-        if action == "propose":
-            discard = action_button(store, row, "a1", binding, "discard_" + nonce, "Отмена")
-            return "Введите новую дату и время по Москве в формате ГГГГ-ММ-ДД ЧЧ:ММ.", [[discard]], False
         prompt = "Отклонить заявку?" if action == "reject" else "Отменить подтверждённую запись?"
         return prompt, draft_buttons(store, row, binding, nonce), False
     draft = db.execute("""SELECT * FROM admin_drafts WHERE binding=? AND booking=?
@@ -101,25 +108,3 @@ def admin_action(store, db, row, binding, action):
     store.transition(db, row, draft["action"], version, draft["visit"])
     db.execute("DELETE FROM admin_drafts WHERE binding=?", (binding,))
     return "Действие выполнено. Карточка заявки обновляется.", None, True
-
-
-def admin_time(store, db, binding, text):
-    draft = db.execute("""SELECT * FROM admin_drafts WHERE binding=? AND action='propose'
-                          AND expires>?""", (binding, store.now())).fetchone()
-    if not draft:
-        return None
-    row = db.execute("SELECT * FROM bookings WHERE id=? AND mode=? AND expires>?",
-                     (draft["booking"], store.mode, store.now())).fetchone()
-    if not row or store.version(row) != draft["revision"]:
-        return "Заявка уже изменилась.", None
-    date, _, time = text.partition(" ")
-    try:
-        visit = store.schedule(Schedule(requested_date=date, requested_time=time), row["expires"])
-    except (HTTPException, ValueError):
-        return "Укажите допустимую дату и время по Москве: ГГГГ-ММ-ДД ЧЧ:ММ.", None
-    nonce = secrets.token_hex(5)
-    db.execute("UPDATE admin_drafts SET visit=?,nonce=? WHERE binding=?", (visit, nonce, binding))
-    buttons = draft_buttons(store, row, binding, nonce)
-    buttons[0][0]["text"] = "Отправить предложение"
-    when = datetime.fromtimestamp(visit, MOSCOW).strftime("%d.%m.%Y в %H:%M")
-    return f"Предложить клиенту {when} (Москва)? Прежнее время будет снято.", buttons

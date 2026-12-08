@@ -42,6 +42,7 @@ for (const width of [320, 375, 390, 480, 1280]) {
       await page.screenshot({path: `${out}/${width}-live-${name}.png`, animations: "disabled"});
     }
     await capture("profile");
+    if (out && width === 390) await page.screenshot({path: `${out}/09-client-profile.png`});
     await page.getByRole("button", { name: /Стрижка женская/ }).click();
     await expect(page.getByRole("button", { name: "Подтвердить предложенное время" })).toBeVisible();
     await capture("proposal");

@@ -146,6 +146,7 @@ CLIENT_TEXT = {
     "client_received": "Спасибо за выбор ELENIUM! 🤍 Заявка принята. Елена подтвердит время визита.",
     "client_confirmed": "Время визита подтверждено! 🤍",
     "client_proposed": "Елена предлагает другое время. Подойдёт ли вам?",
+    "client_original_retained": "Перенос не состоялся. Ваша первоначальная запись подтверждена и остаётся в силе.",
     "client_request_other": "Получили ваш ответ. Новое время можно указать в профиле.",
     "client_move": "Получили ваше пожелание перенести визит. Ожидайте подтверждения.",
     "client_rejected": "К сожалению, согласовать это время не получилось. Будем рады подобрать другой вариант.",
@@ -160,10 +161,11 @@ def is_admin(kind):
 def render(store, row, job, contact):
     kind = job["kind"]
     demo = row["mode"] == "demo"
-    visit = visit_text(row)
+    held = row["held_start"]
+    visit = visit_text({"requested_at": held}) if kind == "client_reminder" and held else visit_text(row)
     if is_admin(kind):
         title = "ТЕСТОВАЯ ЗАЯВКА" if demo else "Новая заявка" if kind == "new_booking" else "Изменение заявки"
-        source = "Чат-бот MAX" if row["source"] == "bot" else "Мини-приложение"
+        source = {"bot": "Чат-бот MAX", "admin": "Ручная запись"}.get(row["source"], "Мини-приложение")
         name = escape(contact.get("name") or row["contact_name"] or "—")
         profile = contact.get("profile_name")
         uid = contact.get("uid")
@@ -175,21 +177,29 @@ def render(store, row, job, contact):
         message = (f"{title} · ELENIUM\n№ {row['id']}\nКлиент: {name}"
                    f"\nУслуга: {escape(row['service_name'])}\nСтоимость: {escape(row['price'])}"
                    f"\nДата и время: {visit}\nКонтакт: {phone}\nИсточник: {source}\nСтатус: {STATUS[row['status']]}")
+        if row["duration"]:
+            message += f"\nДлительность: {row['duration']} мин"
         if kind != "new_booking" and row["previous_visit"] and row["previous_visit"] != row["requested_at"]:
             message += "\nРанее: " + visit_text({"requested_at": row["previous_visit"]})
+        if held:
+            message += "\nИсходный визит сохранён: " + visit_text({"requested_at": held})
         if not demo and (contact.get("phone") or row["contact_phone"]):
             message += "\nТелефон подтверждён MAX." if row["contact_verified"] else "\nНомер указан клиентом."
         return message, admin_buttons(store, row, job["binding"]), "html"
     prefix = "ДЕМО · ELENIUM\n" if demo else "ELENIUM\n"
     reservation = f"{row['service_name']} · {visit}"
     if kind == "client_reminder":
-        content = ("Добрый день! 🤍 Напоминаем о согласованном визите." if row["status"] == "confirmed"
+        content = ("Добрый день! 🤍 Напоминаем о согласованном визите." if row["status"] == "confirmed" or held
                    else "Напоминаем о вашей заявке 🤍 Время пока ожидает согласования.")
+    elif row["status"] == "confirmed" and kind in {"client_request_other", "client_rejected"}:
+        content = CLIENT_TEXT["client_original_retained"]
     else:
         content = CLIENT_TEXT[kind]
     if not demo and contact.get("name"):
         content = f"{contact['name']}, {content[0].lower() + content[1:]}"
     address = f"\n{STUDIO['contacts']['address']}" if not demo and row["status"] == "confirmed" else ""
+    if held and kind == "client_proposed":
+        reservation += "\nИсходный визит сохранён: " + visit_text({"requested_at": held})
     buttons = client_buttons(store, row) if kind == "client_proposed" else []
     buttons.append([app_button("Новая заявка", "booking") if kind == "client_rejected"
                     else app_button("Мои записи", "profile")])
@@ -216,7 +226,8 @@ def recipient(store, db, job, row):
             return None
         admin = binding["recipient"]
         return admin if store.can_book(int(admin)) else None
-    if not store.cipher or (not terminal and row["requested_at"] and row["requested_at"] <= now):
+    deadline = row["held_start"] if kind == "client_reminder" and row["held_start"] else row["requested_at"]
+    if not store.cipher or (not terminal and deadline and deadline <= now):
         return None
     if kind == "client_confirmed" and row["status"] != "confirmed":
         return None
@@ -264,7 +275,7 @@ async def dispatch(store, api):
         contact = unseal(store.contacts_cipher, saved["payload"]) if saved else None
         message, buttons, markup = render(store, row, job, contact or {})
         card = None
-        if job["kind"] in {"admin_confirm", "admin_propose", "admin_reject", "admin_cancel"}:
+        if job["kind"] in {"admin_confirm", "admin_propose", "admin_reject", "admin_cancel", "admin_duration"}:
             card = db.execute("""SELECT message_id FROM outbox WHERE booking=? AND binding=?
                                 AND status='sent' AND message_id IS NOT NULL AND id<?
                                 ORDER BY id DESC LIMIT 1""",

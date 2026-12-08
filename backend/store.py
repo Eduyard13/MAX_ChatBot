@@ -16,6 +16,7 @@ from cryptography.fernet import Fernet
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from .calendar import duration_for, interval_available
 from .migration import migrate, migrate_contacts, seal, unseal
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +68,7 @@ class Booking(Schedule):
     notification_consent: bool = False
     contact_consent: bool = False
     use_saved_contact: bool = False
+    use_profile_preferences: bool = False
     contact_name: str | None = Field(default=None, max_length=80)
     contact_phone: str | None = Field(default=None, max_length=30)
     contact_proof: ContactProof | None = None
@@ -200,7 +202,7 @@ class Store:
         return self.digest("max", uid)
 
     def clean(self, db):
-        for table in ("bookings", "sessions", "seen", "dialogs", "routes", "dialogs_draft", "pairs_limit", "profile_contacts", "admin_drafts"):
+        for table in ("bookings", "sessions", "seen", "dialogs", "routes", "dialogs_draft", "pairs_limit", "profile_contacts", "admin_drafts", "contact_exchanges"):
             db.execute(f"DELETE FROM {table} WHERE expires<=?", (self.now(),))
 
     def limit(self, db, scope, count, duration):
@@ -230,7 +232,11 @@ class Store:
             age = self.now() - int(values["auth_date"])
             if type(uid) is not int or uid <= 0 or not -30 <= age <= 600 or not hmac.compare_digest(expected.encode(), signature.encode()):
                 raise ValueError
-            return uid, signature, self.profile(user) | {"avatar_url": self.avatar_url(user.get("photo_url"))}
+            avatar = self.avatar_url(user.get("photo_url"))
+            return uid, signature, self.profile(user) | {
+                "avatar_url": avatar,
+                "avatar_status": "available" if avatar else "blocked_source" if user.get("photo_url") else "not_provided",
+            }
         except (ValueError, KeyError, TypeError):
             fail(401, "invalid_max", "Не удалось проверить вход через MAX.")
 
@@ -282,11 +288,21 @@ class Store:
         if proof:
             fields = f"authDate={proof.authDate}\nphone={phone[1:]}\nuserId={uid}"
             expected = hmac.new(self.token.encode(), fields.encode(), hashlib.sha256).hexdigest()
-            if not (proof.authDate.isascii() and proof.authDate.isdecimal()
-                    and -30 <= self.now() - int(proof.authDate) <= 600
-                    and hmac.compare_digest(expected.encode(), proof.hash.encode())):
-                fail(422, "invalid_contact_proof", "Не удалось проверить номер MAX. Введите его вручную.")
+            stamp = proof.authDate
+            if (not stamp.isascii() or not stamp.isdecimal()
+                    or not hmac.compare_digest(expected.encode(), proof.hash.encode())):
+                fail(422, "invalid_contact_proof", "Подпись номера MAX не подтверждена.")
+            seconds = int(stamp) // 1000 if len(stamp) == 13 else int(stamp)
+            if not -30 <= self.now() - seconds <= 600:
+                fail(422, "expired_contact_proof", "Срок подтверждения истёк. Запросите номер ещё раз.")
         return phone, proof is not None
+
+    def record_phone_proof(self, db, uid, proof):
+        if not proof:
+            return
+        fingerprint = self.digest("contact_proof", f"{uid}:{proof.hash}")
+        if not db.execute("INSERT OR IGNORE INTO seen VALUES(?,?)", (fingerprint, self.now() + 660)).rowcount:
+            fail(409, "contact_replay", "Подтверждение уже использовано. Выберите сохранённый номер.")
 
     def session(self, db, owner, kind):
         token = secrets.token_urlsafe(32)
@@ -307,7 +323,7 @@ class Store:
                 raise ValueError
             if not self.demo and dt.date() > now.date() + timedelta(days=self.horizon):
                 raise ValueError
-            if self.demo and (form.requested_time not in SLOTS or dt.date() > now.date() + timedelta(days=6)):
+            if self.demo and dt.date() > now.date() + timedelta(days=6):
                 raise ValueError
             return int(dt.timestamp())
         except ValueError:
@@ -329,6 +345,84 @@ class Store:
             status, error = "skipped", "too_close"
         self.enqueue(db, bid, "client_reminder", revision, due, status, error=error)
 
+    def preferences(self, db, owner):
+        row = db.execute("SELECT * FROM profile_permissions WHERE owner=?", (owner,)).fetchone()
+        return {"contact": bool(row and row["contact_at"]), "notifications": bool(row and row["notifications_at"])}
+
+    def set_preferences(self, db, owner, *, contact=None, notifications=None, uid=None):
+        db.execute("INSERT OR IGNORE INTO profile_permissions(owner) VALUES(?)", (owner,))
+        if contact is not None:
+            db.execute("UPDATE profile_permissions SET contact_at=? WHERE owner=?",
+                       (self.now() if contact else None, owner))
+        if notifications is not None:
+            db.execute("UPDATE profile_permissions SET notifications_at=? WHERE owner=?",
+                       (self.now() if notifications else None, owner))
+            if not notifications:
+                self.revoke_route(db, owner)
+            elif uid and self.cipher and db.execute(
+                    "SELECT 1 FROM dialogs WHERE owner=? AND expires>?", (owner, self.now())).fetchone():
+                now = self.now()
+                for row in db.execute("""SELECT * FROM bookings WHERE owner=? AND mode=? AND expires>?
+                                         AND status IN ('requested','confirmed','proposed')""",
+                                      (owner, self.mode, now)).fetchall():
+                    visit = row["held_start"] or row["requested_at"]
+                    if visit and visit <= now:
+                        continue
+                    db.execute("INSERT OR IGNORE INTO routes VALUES(?,?,?,?,?)",
+                               (row["id"], self.cipher.encrypt(str(uid).encode()).decode(), now, 1, row["expires"]))
+                    if self.reminders and visit and visit > now + 120 and (row["status"] != "proposed" or row["held_start"]):
+                        due = visit - self.lead if visit - now > self.lead else now + (visit - now) // 2
+                        db.execute("""UPDATE outbox SET status='queued',due=?,error=NULL WHERE booking=?
+                                      AND kind='client_reminder' AND revision=? AND status IN ('disabled','superseded')""",
+                                   (due, row["id"], row["revision"]))
+                        self.reminder(db, row["id"], row["revision"], visit, True)
+        return self.preferences(db, owner)
+
+    def prior_request(self, db, owner, key, fingerprint):
+        existing = db.execute("SELECT * FROM bookings WHERE owner=? AND mode=? AND idem=? AND expires>?",
+                              (owner, self.mode, key, self.now())).fetchone()
+        if existing and existing["fingerprint"] != fingerprint:
+            fail(409, "idempotency_conflict", "Данные повторной заявки отличаются.")
+        return existing
+
+    def create_manual(self, db, admin, form):
+        service = SERVICES.get(form.service_id)
+        if not service:
+            fail(422, "unknown_service", "Выберите услугу из каталога.")
+        owner = self.digest("manual_owner", admin)
+        fingerprint = self.digest("manual_booking", form.model_dump_json())
+        existing = self.prior_request(db, owner, form.idempotency_key, fingerprint)
+        if existing:
+            return existing
+        now = self.now()
+        expires = now + (TTL if self.demo else self.retention * 86400)
+        visit = self.schedule(form, expires)
+        if not visit:
+            fail(422, "time_required", "Выберите конкретное время визита.")
+        allowed, windows = interval_available(db, self.mode, service, visit, now, minutes=form.minutes)
+        if not allowed or not windows["configured"]:
+            fail(409, "occupied", "Окно недоступно. Проверьте график и выберите другое время.")
+        name = " ".join(form.name.split())
+        if not name:
+            fail(422, "invalid_contact", "Укажите имя клиента.")
+        phone = self.verify_phone(form.phone, None, None)[0] if form.phone else ""
+        if self.demo and (form.phone or form.comment):
+            fail(422, "demo_contacts", "Контакты и комментарии доступны в рабочей среде.")
+        service_price = form.price_rub
+        price = f"{service_price:,} ₽".replace(",", " ") if service_price is not None else service["display_price"]
+        bid = secrets.token_hex(8)
+        db.execute("""INSERT INTO bookings(id,owner,mode,service_id,service_name,price,requested_at,status,
+                       idem,fingerprint,source,created,expires,contact_name,contact_phone,duration)
+                       VALUES(?,?,?,?,?,?,?,'confirmed',?,?,'admin',?,?,?,?,?)""",
+                   (bid, owner, self.mode, service["id"], service["name"], price, visit,
+                    form.idempotency_key, fingerprint, now, expires,
+                    "Ручной визит" if self.demo else "", "", form.minutes))
+        if not self.demo:
+            db.execute("INSERT INTO booking_contacts VALUES(?,?)", (bid, seal(self.contacts_cipher, {
+                "name": name, "phone": phone, "comment": form.comment.strip(),
+            })))
+        return self.find(db, owner, bid)
+
     def create(self, db, owner, form, source, uid=None, profile=None, trusted_phone=None):
         now = self.now()
         if not self.can_book(uid):
@@ -337,15 +431,17 @@ class Store:
         if not service:
             fail(422, "unknown_service", "Выберите услугу из каталога.")
         fingerprint = self.digest("booking", form.model_dump_json())
-        existing = db.execute("SELECT * FROM bookings WHERE owner=? AND mode=? AND idem=? AND expires>?",
-                              (owner, self.mode, form.idempotency_key, now)).fetchone()
+        existing = self.prior_request(db, owner, form.idempotency_key, fingerprint)
         if existing:
-            if existing["fingerprint"] != fingerprint:
-                fail(409, "idempotency_conflict", "Данные повторной заявки отличаются.")
             return existing
+        preferences = self.preferences(db, owner) if form.use_profile_preferences else {
+            "contact": form.contact_consent, "notifications": form.notification_consent,
+        }
         bid = secrets.token_hex(8)
         expires = now + (TTL if self.demo else self.retention * 86400)
         visit = self.schedule(form, expires)
+        if visit and not interval_available(db, self.mode, service, visit, now)[0]:
+            fail(409, "occupied", "Это окно недоступно. Выберите другое время.")
         binding = db.execute("SELECT * FROM admin WHERE revoked IS NULL").fetchone()
         verified = False
         if self.demo:
@@ -356,7 +452,7 @@ class Store:
             if not uid or not binding or not binding["tested"]:
                 fail(503, "live_unconfigured", "Приём заявок временно недоступен.")
             name = " ".join((form.contact_name or (profile or {}).get("display_name", "")).split())[:80]
-            if not form.contact_consent or not name:
+            if not preferences["contact"] or not name:
                 fail(422, "invalid_contact", "Укажите имя и подтвердите согласие на передачу контакта.")
             if form.use_saved_contact:
                 if form.contact_phone or form.contact_proof:
@@ -369,11 +465,14 @@ class Store:
                 phone, verified = contact["phone"], contact["verified"]
             else:
                 phone, verified = self.verify_phone(form.contact_phone, form.contact_proof, uid)
+                self.record_phone_proof(db, uid, form.contact_proof)
                 verified = verified or bool(source == "bot" and trusted_phone == phone)
             contact = {"name": name, "phone": phone, "uid": uid,
                        "profile_name": (profile or {}).get("display_name", "")}
             db_contact = seal(self.contacts_cipher, contact)
             self.save_contact(db, owner, phone, verified)
+            if not form.use_profile_preferences:
+                self.set_preferences(db, owner, contact=True, notifications=True if form.notification_consent else None)
             name, phone = "", ""
         self.limit(db, f"booking:{owner}", 8, 86400)
         if self.admin_enabled:
@@ -389,7 +488,7 @@ class Store:
         admin_status = "queued" if self.admin_enabled and binding and binding["tested"] else (
             "unconfigured" if self.admin_enabled else "disabled")
         self.enqueue(db, bid, "new_booking", 0, now, admin_status, binding["id"] if binding else None)
-        route = bool(form.notification_consent and uid and self.cipher
+        route = bool(preferences["notifications"] and uid and self.cipher
                      and (self.client_enabled or self.reminders)
                      and db.execute("SELECT 1 FROM dialogs WHERE owner=? AND expires>?", (owner, now)).fetchone())
         if route:
@@ -410,7 +509,7 @@ class Store:
     def version(row):
         return row["action_version"] or row["revision"]
 
-    def transition(self, db, row, action, version, visit=None):
+    def transition(self, db, row, action, version, visit=None, minutes=None):
         now = self.now()
         if self.version(row) != version:
             fail(409, "stale", "Заявка уже изменилась. Откройте актуальную карточку.")
@@ -431,36 +530,60 @@ class Store:
             "request_other": "requested", "move": "requested", "reject": "rejected",
             "cancel": "cancelled", "admin_cancel": "cancelled",
         }[action]
-        if action in {"confirm", "accept"}:
-            if not old_visit or old_visit <= now:
-                fail(409, "time_required", "Сначала согласуйте конкретное будущее время.")
-            if SERVICES.get(row["service_id"], {}).get("specialist_id") and db.execute(
-                """SELECT 1 FROM bookings WHERE id!=? AND mode=? AND status='confirmed'
-                   AND expires>? AND requested_at=? AND service_id IN ({})""".format(
-                    ",".join("?" for _ in SERVICES)),
-                (row["id"], self.mode, now, old_visit,
-                 *(key if item["specialist_id"] == SERVICES[row["service_id"]]["specialist_id"] else ""
-                   for key, item in SERVICES.items())),
-            ).fetchone():
-                fail(409, "occupied", "На это время уже подтверждён визит. Предложите другое время.")
-        changes_schedule = action in {"move", "propose", "request_other"}
-        new_visit = None if action == "request_other" else visit if changes_schedule else old_visit
-        if action == "propose" and (visit is None or visit <= now or visit >= row["expires"] - 3600):
-            fail(422, "invalid_schedule", "Укажите допустимое будущее время по Москве.")
+        service = SERVICES.get(row["service_id"])
+        if not service:
+            fail(409, "service_unavailable", "Услуга больше недоступна для согласования.")
+        duration = minutes or row["duration"] or duration_for(db, self.mode, service)
+        held_start, held_duration = row["held_start"], row["held_duration"]
+        changes_schedule = action in {"move", "propose", "request_other", "accept"} or bool(action == "confirm" and held_start)
+        new_visit = None if action == "request_other" else visit if action in {"move", "propose"} else old_visit
+        if action in {"confirm", "accept", "propose", "move"} and new_visit:
+            allowed, slots = interval_available(
+                db, self.mode, service, new_visit, now, minutes=duration, exclude=row["id"])
+            if not allowed:
+                fail(409, "occupied", "Это окно недоступно или пересекается с визитом.")
+            if action != "move" and not self.demo and (
+                not duration or not slots["configured"]
+                or (not service["specialist_id"] and action != "accept" and not minutes)
+            ):
+                fail(409, "setup_required", "Укажите длительность и согласуйте назначение в кабинете Елены. Проверьте рабочие часы.")
+        if action in {"confirm", "accept", "propose"} and not new_visit:
+            fail(409, "time_required", "Сначала согласуйте конкретное будущее время.")
+        if new_visit and new_visit >= row["expires"] - 3600:
+            fail(422, "invalid_schedule", "Выберите время в пределах срока заявки.")
+        if action in {"propose", "move"} and row["status"] == "confirmed":
+            held_start, held_duration = old_visit, row["duration"]
+        if action == "request_other" and held_start:
+            status, new_visit, duration = "confirmed", held_start, held_duration
+            held_start = held_duration = None
+        if action in {"confirm", "accept", "cancel", "admin_cancel"}:
+            held_start = held_duration = None
+        if action == "reject" and held_start:
+            status, new_visit, duration = "confirmed", held_start, held_duration
+            held_start = held_duration = None
+            changes_schedule = True
         revision = row["revision"] + int(changes_schedule)
         version += 1
-        db.execute("""UPDATE bookings SET status=?,requested_at=?,revision=?,action_version=?,previous_visit=?
-                      WHERE id=?""", (status, new_visit, revision, version, old_visit, row["id"]))
+        db.execute("""UPDATE bookings SET status=?,requested_at=?,revision=?,action_version=?,previous_visit=?,
+                      duration=?,held_start=?,held_duration=? WHERE id=?""",
+                   (status, new_visit, revision, version, old_visit, duration, held_start, held_duration, row["id"]))
         terminal = status in {"cancelled", "rejected"}
         db.execute("""UPDATE outbox SET status='superseded' WHERE booking=? AND status='queued'
                       AND (kind NOT IN ('new_booking','client_received','client_reminder')
                         OR ? OR (kind='client_reminder' AND ?))""",
                    (row["id"], terminal, changes_schedule))
         route = db.execute("SELECT 1 FROM routes WHERE booking=? AND expires>?", (row["id"], now)).fetchone()
-        if changes_schedule and status != "proposed":
-            self.reminder(db, row["id"], revision, new_visit, route)
-        if action == "accept":
-            self.reminder(db, row["id"], revision, new_visit, route)
+        if changes_schedule:
+            reminder_visit = held_start or (new_visit if status != "proposed" else None)
+            old_reminder = db.execute("""SELECT status,error FROM outbox WHERE booking=?
+                                       AND kind='client_reminder' AND revision=?""",
+                                      (row["id"], row["revision"])).fetchone()
+            if (reminder_visit and reminder_visit == (row["held_start"] or old_visit) and old_reminder
+                    and (old_reminder["status"] == "sent" or old_reminder["error"] == "same_visit_already_sent")):
+                self.enqueue(db, row["id"], "client_reminder", revision, now, "skipped",
+                             error="same_visit_already_sent")
+            else:
+                self.reminder(db, row["id"], revision, reminder_visit, route)
         binding = db.execute("SELECT id FROM admin WHERE revoked IS NULL AND tested IS NOT NULL").fetchone()
         if binding and self.admin_enabled:
             kind = "admin_client_cancel" if action == "cancel" else ("admin_cancel" if action == "admin_cancel" else "admin_" + action)
@@ -470,6 +593,8 @@ class Store:
             "request_other": "client_request_other", "move": "client_move", "reject": "client_rejected",
             "cancel": "client_cancelled", "admin_cancel": "client_cancelled",
         }[action]
+        if action in {"request_other", "reject"} and status == "confirmed":
+            client_kind = "client_original_retained"
         self.enqueue(db, row["id"], client_kind, version, now,
                      "queued" if route and self.client_enabled else "disabled")
         return self.find(db, row["owner"], row["id"])
@@ -512,4 +637,6 @@ class Store:
             "requested_at": datetime.fromtimestamp(row["requested_at"], MOSCOW).isoformat() if row["requested_at"] else None,
             "notifications": job["status"] if route and job else "unavailable",
             "version": self.version(row),
+            "duration": row["duration"],
+            "held_at": datetime.fromtimestamp(row["held_start"], MOSCOW).isoformat() if row["held_start"] else None,
         }

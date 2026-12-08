@@ -14,6 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
 from . import bot
+from .actions import tested_binding
+from .admin import admin_router
+from .calendar import availability as calendar_availability
 from .migration import seal, unseal
 from .max_api import MaxAPI, dispatch
 from .store import CATALOG, MEDIA, MOSCOW, ROOT, SERVICES, SLOTS, STUDIO, Booking, Change, ContactProof, Store, fail
@@ -115,8 +118,8 @@ def create_app(store=None, api=None):
             fail(401, "session", "Откройте приложение заново.")
         return session["owner"], uid
 
-    def session_response(token, profile=None, owner=None):
-        data = {"authenticated": True}
+    def session_response(token, profile=None, owner=None, admin=False):
+        data = {"authenticated": True, "role": "admin" if admin else "client"}
         if profile is not None:
             data.update(profile=profile, access=state.digest("browser", token))
         if owner is not None:
@@ -125,6 +128,8 @@ def create_app(store=None, api=None):
         response.set_cookie(COOKIE, token, max_age=86400, httponly=True,
                             secure=bool(state.origin), samesite="lax")
         return response
+
+    app.include_router(admin_router(state, who, lock))
 
     @app.get("/healthz")
     def health():
@@ -175,6 +180,7 @@ def create_app(store=None, api=None):
             fail(403, "booking_unavailable", "Запись на посещение пока недоступна.")
         with state.connect(True) as db:
             owner = state.owner(uid)
+            admin = bool(state.admin_enabled and tested_binding(db, uid))
             cookie = request.cookies.get(COOKIE, "")
             digest = state.digest("session", cookie)
             launch = state.digest("init", signature)
@@ -182,11 +188,11 @@ def create_app(store=None, api=None):
                                  (digest, state.now())).fetchone()
             if session and session["owner"] == owner:
                 if state.demo and identities.get(digest, (None,))[0] == uid:
-                    return session_response(cookie, owner=owner)
+                    return session_response(cookie, owner=owner, admin=admin)
                 same_launch = db.execute("SELECT 1 FROM verified_sessions WHERE token=? AND launch=?",
                                          (digest, launch)).fetchone()
                 if same_launch:
-                    return session_response(cookie, profile | {"contact": state.contact_status(db, owner)}, owner)
+                    return session_response(cookie, profile | {"contact": state.contact_status(db, owner)}, owner, admin)
             if not db.execute("INSERT OR IGNORE INTO seen VALUES(?,?)", (launch, state.now() + 660)).rowcount:
                 fail(409, "replay", "Закройте и заново откройте приложение в MAX.")
             db.execute("DELETE FROM sessions WHERE token=?", (digest,))
@@ -198,12 +204,36 @@ def create_app(store=None, api=None):
                 session_profile = {key: value for key, value in profile.items() if key != "avatar_url"}
                 db.execute("INSERT INTO verified_sessions VALUES(?,?,?)",
                            (digest, seal(state.contacts_cipher, session_profile | {"uid": uid}), launch))
-                return session_response(token, profile | {"contact": state.contact_status(db, owner)}, owner)
+                return session_response(token, profile | {"contact": state.contact_status(db, owner)}, owner, admin)
             for key, value in list(identities.items()):
                 if value[1] <= state.now():
                     identities.pop(key, None)
             identities[digest] = (uid, state.now() + 86400)
-            return session_response(token, owner=owner)
+            return session_response(token, owner=owner, admin=admin)
+
+    class Preferences(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        contact: bool | None = None
+        notifications: bool | None = None
+
+    @app.get("/api/profile/preferences")
+    def preferences(request: Request):
+        with state.connect() as db:
+            owner, _ = who(db, request)
+            return state.preferences(db, owner)
+
+    @app.post("/api/profile/preferences")
+    async def update_preferences(payload: Preferences, request: Request):
+        async with lock:
+            with state.connect(True) as db:
+                owner, uid = who(db, request)
+                return state.set_preferences(db, owner, contact=payload.contact, notifications=payload.notifications, uid=uid)
+
+    @app.get("/api/profile/contact")
+    def contact_status(request: Request):
+        with state.connect() as db:
+            owner, _ = who(db, request)
+            return {"contact": state.contact_status(db, owner)}
 
     class ContactUpdate(BaseModel):
         model_config = ConfigDict(extra="forbid")
@@ -219,6 +249,7 @@ def create_app(store=None, api=None):
                     fail(404, "unavailable", "Изменение контакта недоступно.")
                 state.limit(db, "profile:" + owner, 12, 3600)
                 phone, verified = state.verify_phone(payload.phone, payload.proof, uid)
+                state.record_phone_proof(db, uid, payload.proof)
                 state.save_contact(db, owner, phone, verified)
                 return {"contact": state.contact_status(db, owner)}
 
@@ -231,14 +262,20 @@ def create_app(store=None, api=None):
         return {"contact": None}
 
     @app.get("/api/availability")
-    def availability(date: Annotated[date, Query()], service_id: str):
-        if service_id not in SERVICES:
+    def availability(date: Annotated[date, Query()], service_id: str, request: Request, booking_id: str | None = None):
+        service = SERVICES.get(service_id)
+        if not service:
             fail(422, "unknown_service", "Выберите услугу.")
         now = datetime.fromtimestamp(state.now(), MOSCOW)
         if date < now.date() or date > now.date() + timedelta(days=6 if state.demo else state.horizon):
             fail(422, "invalid_date", "Выберите дату в пределах доступного периода записи.")
-        times = [slot for slot in SLOTS if date > now.date() or slot > now.strftime("%H:%M")]
-        return {"demo": state.demo, "times": times if state.demo else []}
+        with state.connect() as db:
+            if booking_id:
+                owner, _ = who(db, request)
+                row = state.find(db, owner, booking_id)
+                if row["service_id"] != service_id:
+                    fail(404, "not_found", "Заявка не найдена.")
+            return calendar_availability(db, state.mode, service, date, state.now(), exclude=booking_id)
 
     @app.post("/api/bookings")
     async def create(payload: Booking, request: Request):
@@ -274,7 +311,7 @@ def create_app(store=None, api=None):
         async with lock:
             with state.connect(True) as db:
                 owner, _ = who(db, request)
-                state.revoke_route(db, owner)
+                state.set_preferences(db, owner, notifications=False)
         return {"ok": True}
 
     @app.post("/webhooks/max")
@@ -309,7 +346,7 @@ def create_app(store=None, api=None):
 
     @app.get("/{path:path}")
     def frontend(path: str):
-        if path not in {"", "home", "services", "booking", "profile"} or not (dist / "index.html").is_file():
+        if path not in {"", "home", "services", "booking", "profile", "admin"} or not (dist / "index.html").is_file():
             fail(404, "not_found", "Страница не найдена.")
         avatar_sources = " ".join(f"https://{host}" for host in sorted(state.avatar_hosts))
         return FileResponse(dist / "index.html", headers={
