@@ -3,7 +3,6 @@ import { createRoot } from "react-dom/client";
 import {
   ArrowLeft,
   CalendarDays,
-  ChevronLeft,
   ChevronRight,
   Clock,
   LayoutGrid,
@@ -15,8 +14,10 @@ import {
 } from "lucide-react";
 import studio from "../../data/studio.json";
 import "./style.css";
+import Admin from "./Admin";
+import { today, Windows } from "./Calendar";
 
-type Route = "home" | "services" | "booking" | "profile";
+type Route = "home" | "services" | "booking" | "profile" | "admin";
 type Service = {
   id: string;
   name: string;
@@ -43,10 +44,11 @@ type Entry = {
   version: number;
   price: string;
   requested_at: string | null;
+  held_at?: string | null;
   notifications: string;
 };
 type Contact = { masked: string; verified: boolean };
-type Profile = { display_name: string; first_name: string; last_name: string; contact: Contact | null; avatar_url?: string | null };
+type Profile = { display_name: string; first_name: string; last_name: string; contact: Contact | null; avatar_url?: string | null; avatar_status?: "available" | "blocked_source" | "not_provided" };
 let access = "";
 let sessionGeneration = 0;
 let authQueue = Promise.resolve();
@@ -68,10 +70,12 @@ function readFavorites(scope: string): string[] {
 type Bridge = {
   initData?: string;
   requestContact?: () => Promise<{
-    phone?: string;
-    authDate?: string;
+    phone?: string | number;
+    authDate?: string | number;
     hash?: string;
+    error?: {code?: string};
   }>;
+  openMaxLink?: (url: string) => void;
   initDataUnsafe?: { start_param?: string };
   ready?: () => void;
   BackButton?: {
@@ -96,17 +100,6 @@ const titles = {
   confirmed: "Визит подтверждён",
   cancelled: "Отменена",
 };
-const moscow = new Intl.DateTimeFormat("sv-SE", {
-  timeZone: "Europe/Moscow",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
-const month = new Intl.DateTimeFormat("ru-RU", {
-  month: "long",
-  year: "numeric",
-  timeZone: "UTC",
-});
 const readable = new Intl.DateTimeFormat("ru-RU", {
   timeZone: "Europe/Moscow",
   dateStyle: "long",
@@ -117,12 +110,6 @@ const cards = [
   { id: "color", name: "Окрашивание" },
   { id: "care", name: "Уход за волосами" },
 ];
-const DAY = 86400000;
-const today = () => moscow.format(new Date());
-const iso = (value: number) => new Date(value).toISOString().slice(0, 10);
-const millis = (value: string) => Date.parse(value + "T00:00:00Z");
-const weekday = (value: number) => (new Date(value).getUTCDay() + 6) % 7;
-
 async function api<T>(
   url: string,
   method = "GET",
@@ -151,11 +138,16 @@ function initialRoute(): Route {
     bridge()?.initDataUnsafe?.start_param ||
     new URLSearchParams(location.search).get("startapp") ||
     location.pathname.slice(1);
+  if (value === "admin" || /^admin_[0-9a-f]{16}$/.test(value)) return "admin";
   return tabs.find((tab) => tab.id === value)?.id || "home";
 }
 
 function App() {
   const [route, setRoute] = useState<Route>(initialRoute);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const administratorOpened = useRef("");
+  const launchTarget = bridge()?.initDataUnsafe?.start_param || "";
+  const adminBooking = /^admin_([a-f0-9]{16})$/.exec(launchTarget)?.[1];
   const [catalog, setCatalog] = useState<Catalog>();
   const [media, setMedia] = useState<{
     photos: Photo[];
@@ -180,11 +172,8 @@ function App() {
   const [choose, setChoose] = useState(false);
   const [service, setService] = useState<Service>();
   const [date, setDate] = useState(today);
-  const [week, setWeek] = useState(
-    () => millis(today()) - weekday(millis(today())) * DAY,
-  );
   const [slot, setSlot] = useState("");
-  const [times, setTimes] = useState<string[]>([]);
+  const [validSlot, setValidSlot] = useState(false);
   const [flexible, setFlexible] = useState(false);
   const [summary, setSummary] = useState(false);
   const [consent, setConsent] = useState(false);
@@ -239,6 +228,7 @@ function App() {
     pending.current = false;
     draft.current = {key: crypto.randomUUID(), signature: ""};
     setReady(false);
+    setIsAdmin(false);
     setEntries([]);
     setSelected(undefined);
     setEditing(undefined);
@@ -270,9 +260,19 @@ function App() {
       const authenticate = authQueue.then(async () => {
         assertSession(generation);
         if (initData) {
-          const session = await api<{access?: string; profile?: Profile; favorites_scope?: string}>(
+          const session = await api<{access?: string; profile?: Profile; favorites_scope?: string; role?: string}>(
             "/api/auth/max", "POST", { init_data: initData });
           access = session.access || "";
+          const admin = session.role === "admin";
+          setIsAdmin(admin);
+          if (!admin) {
+            administratorOpened.current = "";
+            setRoute(current => current === "admin" ? "home" : current);
+          }
+          if (admin && administratorOpened.current !== session.favorites_scope) {
+            administratorOpened.current = session.favorites_scope || "admin";
+            if (!launchTarget || launchTarget.startsWith("admin")) setRoute("admin");
+          }
           setProfile(session.profile);
           setName(session.profile?.display_name || "");
           const scope = session.favorites_scope || "";
@@ -323,7 +323,11 @@ function App() {
     function refresh() {
       if (document.visibilityState === "hidden") return;
       if ((bridge()?.initData || "") !== launch.current) void bootstrap();
-      else if (route === "profile" && ready) void load();
+      else if (ready && !demo) {
+        void api<{contact: Contact | null}>("/api/profile/contact")
+          .then(({contact}) => setProfile(current => current && {...current, contact})).catch(report);
+        if (route === "profile") void load();
+      } else if (route === "profile" && ready) void load();
     }
     const timer = route === "profile" && ready ? window.setInterval(refresh, 15000) : undefined;
     window.addEventListener("focus", refresh);
@@ -335,24 +339,7 @@ function App() {
       window.removeEventListener("elenium-session-ended", reconnect);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [route, ready]);
-  useEffect(() => {
-    if (route !== "booking" || !service || flexible || !demo) return;
-    let current = true;
-    setTimes([]);
-    api<{ times: string[] }>(
-      `/api/availability?date=${date}&service_id=${service.id}`,
-    )
-      .then((data) => {
-        if (current) setTimes(data.times);
-      })
-      .catch((reason) => {
-        if (current) report(reason);
-      });
-    return () => {
-      current = false;
-    };
-  }, [route, service, date, flexible, demo]);
+  }, [route, ready, demo]);
   useEffect(() => {
     const back = bridge()?.BackButton;
     const action = () =>
@@ -401,8 +388,7 @@ function App() {
     pick(item);
     setEditing(entry);
     const previous = entry.requested_at?.slice(0, 10) || today();
-    setDate(previous);
-    setWeek(millis(previous) - weekday(millis(previous)) * DAY);
+    setDate(previous < today() ? today() : previous);
   }
   async function submit() {
     if (!service || pending.current) return;
@@ -500,18 +486,31 @@ function App() {
   async function requestPhone() {
     const generation = sessionGeneration;
     const max = bridge();
+    if (!max?.requestContact || pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError("");
     try {
-      const result = await max?.requestContact?.();
+      const result = await max.requestContact();
       assertSession(generation);
-      if (result?.phone && result.hash && result.authDate) {
-        setPhone("+" + result.phone.replace(/^\+/, ""));
-        setProof({authDate: String(result.authDate), hash: result.hash});
-        setManualPhone(true);
-        setError("");
-      } else throw new Error();
+      if (result?.error?.code?.endsWith("user_refused_provide_phone_number"))
+        throw new Error("Вы отказались передать номер. Можно указать его вручную.");
+      if (result?.error) throw new Error("MAX не смог запросить номер. Попробуйте через чат.");
+      if (!result?.phone || typeof result.hash !== "string" || !result.authDate)
+        throw new Error("MAX не вернул подтверждение номера. Попробуйте через чат.");
+      const {contact} = await api<{contact: Contact | null}>("/api/profile/contact", "POST", {
+        phone: "+" + String(result.phone).replace(/^\+/, ""),
+        proof: {authDate: String(result.authDate), hash: result.hash},
+      });
+      setProfile(current => current && {...current, contact});
+      setUseSaved(Boolean(contact));
+      setPhone("");
+      setProof(undefined);
+      setContactEdit(false);
     } catch (reason) {
-      if (reason instanceof StaleSession) return;
-      setManualPhone(true); setError("Введите номер вручную.");
+      if (!(reason instanceof StaleSession)) { setManualPhone(true); report(reason); }
+    } finally {
+      if (generation === sessionGeneration) { pending.current = false; setBusy(false); }
     }
   }
 
@@ -551,7 +550,15 @@ function App() {
   );
   const phoneField = (
     <>
-      {bridge()?.requestContact && <button onClick={() => void requestPhone()}>Поделиться номером из MAX</button>}
+      {bridge()?.requestContact && <button disabled={busy} onClick={() => void requestPhone()}>Поделиться номером из MAX</button>}
+      {!bridge()?.requestContact && <p>В этом клиенте MAX встроенный запрос номера недоступен.</p>}
+      <a href={"https://max.ru/" + studio.bot_username} onClick={event => {
+        if (bridge()?.openMaxLink) {
+          event.preventDefault();
+          bridge()?.openMaxLink?.("https://max.ru/" + studio.bot_username);
+        }
+      }}>Сохранить телефон через чат</a>
+      <small>В чате выберите «Сохранить телефон для заявок», затем вернитесь в приложение.</small>
       {!manualPhone && bridge()?.requestContact && <button onClick={() => setManualPhone(true)}>Ввести номер вручную</button>}
       {(manualPhone || !bridge()?.requestContact) && <label className="field">Телефон
         <input type="tel" placeholder="+7…" value={phone} onChange={(event) => {
@@ -607,6 +614,16 @@ function App() {
     </div>
   );
 
+  if (route === "admin") {
+    return <div className="app">
+      {ready && isAdmin ? <Admin api={api} bookingId={adminBooking} horizon={demo ? 6 : horizon}
+        services={catalog?.services || []} toClient={() => go("home")} /> :
+        <main className="admin-page"><h1>Управление записями</h1>
+          <p>{loading ? "Проверяем права…" : "Управление записями доступно администратору."}</p>
+          <button onClick={() => go("home")}>В каталог</button>
+        </main>}
+    </div>;
+  }
   return (
     <div className="app">
       <header className={route === "home" ? "brand home-brand" : "brand"}>
@@ -984,85 +1001,9 @@ function App() {
                   <ChevronRight size={18} />
                 </button>
                 <h2>Желаемая дата и время</h2>
-                <section className="calendar panel">
-                  <div className="month">
-                    <button
-                      aria-label="Предыдущая неделя"
-                      disabled={
-                        week <= millis(today()) - weekday(millis(today())) * DAY
-                      }
-                      onClick={() => setWeek(week - 7 * DAY)}
-                    >
-                      <ChevronLeft />
-                    </button>
-                    <span>{month.format(week + 3 * DAY)}</span>
-                    <button
-                      aria-label="Следующая неделя"
-                      disabled={week + 7 * DAY > millis(today()) + horizon * DAY}
-                      onClick={() => setWeek(week + 7 * DAY)}
-                    >
-                      <ChevronRight />
-                    </button>
-                  </div>
-                  <div className="calendar-grid">
-                    {["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map(
-                      (day, index) => {
-                        const value = iso(week + index * DAY);
-                        return (
-                          <div key={day}>
-                            <small>{day}</small>
-                            <button
-                              aria-label={value}
-                              aria-pressed={value === date && !flexible}
-                              disabled={
-                                value < today() ||
-                                week + index * DAY > millis(today()) + horizon * DAY
-                              }
-                              className={
-                                value === date && !flexible ? "active" : ""
-                              }
-                              onClick={() => {
-                                setDate(value);
-                                setSlot("");
-                                setFlexible(false);
-                              }}
-                            >
-                              {Number(value.slice(-2))}
-                            </button>
-                          </div>
-                        );
-                      },
-                    )}
-                  </div>
-                </section>
-                {demo ? (
-                  <div className="times">
-                    {times.map((value) => (
-                      <button
-                        key={value}
-                        className={value === slot && !flexible ? "active" : ""}
-                        onClick={() => {
-                          setSlot(value);
-                          setFlexible(false);
-                        }}
-                      >
-                        {value}
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <label className="field">
-                    Время по Москве
-                    <input
-                      type="time"
-                      value={slot}
-                      onChange={(event) => {
-                        setSlot(event.target.value);
-                        setFlexible(false);
-                      }}
-                    />
-                  </label>
-                )}
+                <Windows api={api} url={`/api/availability?date=${date}&service_id=${service.id}${editing ? "&booking_id=" + editing.id : ""}`}
+                  date={date} selectDate={value => {setDate(value); setSlot(""); setValidSlot(false); setFlexible(false);}}
+                  horizon={horizon} value={slot} select={setSlot} onValid={setValidSlot} paused={flexible} />
                 <div className="booking-foot">
                   <small>
                     {demo
@@ -1078,7 +1019,7 @@ function App() {
                 </div>
                 <button
                   className="primary"
-                  disabled={!ready || (!flexible && !slot)}
+                  disabled={!ready || (!flexible && !validSlot)}
                   onClick={() => setSummary(true)}
                 >
                   <CalendarDays />
@@ -1092,6 +1033,7 @@ function App() {
         {route === "profile" && (
           <>
             <h1>Профиль</h1>
+            {ready && isAdmin && <button className="primary" onClick={() => go("admin")}>Управление записями</button>}
             <section className="panel profile">
               {profile?.avatar_url && profile.avatar_url !== failedAvatar
                 ? <img className="profile-avatar" src={profile.avatar_url} alt="" referrerPolicy="no-referrer"
@@ -1102,6 +1044,9 @@ function App() {
               <div>
                 <h2>{profile?.display_name || "Личный кабинет"}</h2>
                 {profile && <small>Аккаунт MAX подключён</small>}
+                {profile?.avatar_status === "not_provided" && <small className="profile-photo-status">MAX не передал фото профиля</small>}
+                {(profile?.avatar_status === "blocked_source" || failedAvatar) &&
+                  <small className="profile-photo-status">Фото MAX недоступно</small>}
                 {!ready && !loading && <small>Для записи откройте ELENIUM в MAX.</small>}
                 {demo && ready && <small>Проверка записи без бронирования</small>}
               </div>
@@ -1310,6 +1255,7 @@ function App() {
               {selected.price}
             </p>
             <p>{dated(selected)}</p>
+            {selected.held_at && <p>Исходный визит сохранён: {readable.format(new Date(selected.held_at))} (Москва)</p>}
             <p>{titles[selected.status]}</p>
             <p className="caption">
               {selected.notifications === "unavailable"

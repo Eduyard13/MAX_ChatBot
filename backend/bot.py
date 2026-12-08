@@ -4,12 +4,13 @@ import json
 import os
 import re
 import secrets
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from .actions import admin_time, handle_action, tested_binding
+from .actions import handle_action, tested_binding
+from .calendar import availability
 from .migration import seal, unseal
 from .max_api import app_button, visit_text
 from .store import Booking, CATEGORIES, MOSCOW, SERVICES, SLOTS, TTL
@@ -82,16 +83,22 @@ def advance(store, db, owner, uid, action, callback, profile, contact=None):
         return "Черновик заявки отменён.", None
     previous = {"service": "category", "date": "service", "time": "date", "contact_consent": "time",
                 "name": "contact_consent", "phone": "name", "consent": "date", "review": "consent"}
-    if action == "back":
+    if step == "date" and action in {"next_dates", "previous_dates"} and callback:
+        state["offset"] = max(0, min((6 if store.demo else store.horizon) // 7 * 7,
+                                    state.get("offset", 0) + (7 if action == "next_dates" else -7)))
+    elif step == "time" and action in {"next_times", "previous_times"} and callback:
+        state["time_offset"] = max(0, min(80, state.get("time_offset", 0) +
+                                         (16 if action == "next_times" else -16)))
+    elif action == "back":
         state["step"] = previous.get(step, "category")
     elif step == "category" and action in CATEGORIES:
         state.update(category=action, step="service")
     elif step == "service" and action in SERVICES and SERVICES[action]["category_id"] == state["category"]:
         state.update(service=action, step="date")
-    elif step == "date" and (action == "flexible" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", action)):
-        state.update(date=None if action == "flexible" else action, time=None,
+    elif step == "date" and callback and (action == "flexible" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", action)):
+        state.update(date=None if action == "flexible" else action, time=None, time_offset=0,
                      step=("consent" if store.demo else "contact_consent") if action == "flexible" else "time")
-    elif step == "time" and re.fullmatch(r"\d{2}:\d{2}", action):
+    elif step == "time" and callback and re.fullmatch(r"\d{2}:\d{2}", action):
         state.update(time=action, step="consent" if store.demo else "contact_consent")
     elif step == "contact_consent" and action == "agree":
         state["step"] = "name"
@@ -134,14 +141,26 @@ def advance(store, db, owner, uid, action, callback, profile, contact=None):
         choices = [(key, f"{service['name']} · {service['display_price']}") for key, service in SERVICES.items()
                    if service["category_id"] == state["category"]]
     elif step == "date":
-        text = "Демонстрационное расписание. Выберите желаемую дату." if store.demo else "Укажите желаемую дату ГГГГ-ММ-ДД."
+        text = "Выберите желаемую дату. Время подтверждает Елена."
         day = datetime.fromtimestamp(store.now(), MOSCOW).date()
+        horizon = 6 if store.demo else store.horizon
+        offset = state.get("offset", 0)
         choices = [((day + timedelta(days=n)).isoformat(), (day + timedelta(days=n)).strftime("%d.%m"))
-                   for n in range(7)] if store.demo else []
+                   for n in range(offset, min(offset + 7, horizon + 1))]
+        if offset:
+            choices.append(("previous_dates", "Предыдущие даты"))
+        if offset + 7 <= horizon:
+            choices.append(("next_dates", "Следующие даты"))
         choices.append(("flexible", "Подберём вместе"))
     elif step == "time":
-        text = "Выберите желаемое время по Москве." if store.demo else "Напишите желаемое время по Москве ЧЧ:ММ."
-        choices = [(slot, slot) for slot in SLOTS] if store.demo else []
+        slots = availability(db, store.mode, SERVICES[state["service"]], date.fromisoformat(state["date"]), store.now())
+        text = "Выберите желаемое время по Москве." if slots["times"] else "На этот день окон нет. Выберите другую дату."
+        offset = min(state.get("time_offset", 0), max(0, (len(slots["times"]) - 1) // 16 * 16))
+        choices = [(slot, slot) for slot in slots["times"][offset:offset + 16]]
+        if offset:
+            choices.append(("previous_times", "Предыдущее время"))
+        if offset + 16 < len(slots["times"]):
+            choices.append(("next_times", "Следующее время"))
     elif step == "contact_consent":
         text = "Согласны передать имя и номер Елене Крупской для связи и согласования визита?"
         choices = [("agree", "Согласен(на)")]
@@ -228,10 +247,20 @@ def handle(store, db, update):
             return uid, None, "Откройте карточку заявки и выберите «Подтвердить запись».", None
         ok = store.confirm(db, match[1], int(match[2]))
         return uid, None, "Визит подтверждён." if ok else "Подтверждение недоступно.", None
-    if binding and text and not text.startswith("/") and not callback:
-        draft = admin_time(store, db, binding["id"], text)
-        if draft:
-            return uid, None, *draft
+    if payload == "save_profile_phone" and not store.demo:
+        db.execute("INSERT OR REPLACE INTO contact_exchanges VALUES(?,?)", (owner, now + 600))
+        return uid, cb_id, "Поделитесь своим телефоном, чтобы сохранить его для заявок ELENIUM.", [[
+            {"type": "request_contact", "text": "Поделиться номером из MAX"}]]
+    exchange = db.execute("SELECT 1 FROM contact_exchanges WHERE owner=? AND expires>?", (owner, now)).fetchone()
+    attachments = ((update.get("message") or {}).get("body") or {}).get("attachments") or []
+    if exchange and not store.demo and kind == "message_created" and any(item.get("type") == "contact" for item in attachments):
+        phone = native_phone(store, update, uid)
+        if not phone:
+            return uid, None, "MAX не подтвердил принадлежность номера. Поделитесь своим номером или введите его в профиле.", None
+        store.save_contact(db, owner, phone, True)
+        db.execute("DELETE FROM contact_exchanges WHERE owner=?", (owner,))
+        return uid, None, "Номер сохранён. Откройте профиль, чтобы проверить контакт.", [[
+            app_button("Открыть профиль", "profile")]]
     if text == "/notifications_off":
         return uid, None, "Отключить уведомления о текущих заявках?", [[
             {"type": "callback", "text": "Отключить", "payload": "notifications_off"}]]
@@ -249,6 +278,10 @@ def handle(store, db, update):
             response += "\nДемонстрационный режим."
         buttons = [[app_button("Открыть мини-приложение", "booking")],
                    [{"type": "callback", "text": "Записаться в чате", "payload": "book_in_chat"}]]
+        if not store.demo:
+            buttons.append([{"type": "callback", "text": "Сохранить телефон для заявок", "payload": "save_profile_phone"}])
+        if binding:
+            buttons.insert(0, [app_button("Управление записями", "admin")])
     elif isinstance(payload, str) or db.execute("SELECT 1 FROM dialogs_draft WHERE owner=?", (owner,)).fetchone():
         response, buttons = advance(store, db, owner, uid, payload if isinstance(payload, str) else text, bool(callback), profile, None if store.demo else native_phone(store, update, uid))
     else:

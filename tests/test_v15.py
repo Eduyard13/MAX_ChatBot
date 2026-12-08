@@ -12,7 +12,7 @@ from backend import bot
 from backend.actions import admin_buttons, client_buttons, handle_action
 from backend.main import create_app
 from backend.max_api import dispatch
-from backend.store import Booking, Change, SCHEMA, Store
+from backend.store import Booking, Change, Schedule, SCHEMA, Store
 from test_app import NOW, ORIGIN, FakeMax, payload
 
 TOKEN = "fixture-max-token"
@@ -40,6 +40,9 @@ def live(tmp_path, monkeypatch, approved=True):
     store.initialize()
     with store.connect(True) as db:
         db.execute("INSERT INTO admin(recipient,bound,tested) VALUES('310',?,?)", (NOW, NOW))
+        db.execute("INSERT INTO calendar_settings VALUES('live',60)")
+        db.executemany("INSERT INTO calendar_hours VALUES('live',?,600,1260)", [(day,) for day in range(7)])
+        db.execute("INSERT INTO calendar_durations VALUES('live','svc-001',60)")
     return store
 
 
@@ -123,13 +126,10 @@ def test_native_actions_and_terminal_delivery(tmp_path, monkeypatch):
     assert mock.sent[0][2] == initial
     with store.connect(True) as db:
         confirm = initial[0][0]["payload"]
-        propose = initial[1][0]["payload"]
+        assert initial[1][0]["payload"] == "admin_" + bid and initial[1][0]["type"] == "open_app"
         assert not handle_action(store, db, 42, owner, confirm)[2]
-        handle_action(store, db, 310, store.owner(310), propose)
-        old = bot.admin_time(store, db, 1, "2026-12-10 15:00")[1][0][0]["payload"]
-        new = bot.admin_time(store, db, 1, "2026-12-10 16:00")[1][0][0]["payload"]
-        assert not handle_action(store, db, 310, store.owner(310), old)[2]
-        assert handle_action(store, db, 310, store.owner(310), new)[2]
+        visit = store.schedule(Schedule(requested_date="2026-12-10", requested_time="16:00"), row["expires"])
+        store.transition(db, row, "propose", store.version(row), visit)
         row = store.find(db, owner, bid)
         assert row["status"] == "proposed"
         assert not handle_action(store, db, 310, store.owner(310), confirm)[2]
@@ -170,7 +170,7 @@ def test_migrate_v2_fixture_without_losing_state(tmp_path):
     store.initialize()
     store.initialize()
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert [row["status"] for row in db.execute("SELECT status FROM bookings ORDER BY id")] == [
             "requested","confirmed","cancelled"]
@@ -194,7 +194,7 @@ def test_reject_draft_and_same_specialist_conflict(tmp_path, monkeypatch):
         second_buttons = admin_buttons(store, second, 1)
         assert handle_action(store, db, 310, admin, first_buttons[0][0]["payload"])[2]
         response = handle_action(store, db, 310, admin, second_buttons[0][0]["payload"])
-        assert "уже подтверждён" in response[0] and not response[2]
+        assert "пересекается" in response[0] and not response[2]
         reject = second_buttons[2][0]["payload"]
         draft = handle_action(store, db, 310, admin, reject)
         assert store.find(db, owner, second["id"])["status"] == "requested"
@@ -298,10 +298,9 @@ def test_admin_card_updates_propose_confirm_cancel_and_fallback(tmp_path, monkey
     row = create(2)
     asyncio.run(dispatch(store, mock))
     with store.connect(True) as db:
-        buttons = admin_buttons(store, row, 1)
-        handle_action(store, db, 310, admin, buttons[1][0]["payload"])
-        draft = bot.admin_time(store, db, 1, "2026-12-10 16:00")
-        handle_action(store, db, 310, admin, draft[1][0][0]["payload"])
+        assert admin_buttons(store, row, 1)[1][0]["type"] == "open_app"
+        visit = store.schedule(Schedule(requested_date="2026-12-10", requested_time="16:00"), row["expires"])
+        store.transition(db, row, "propose", store.version(row), visit)
     mock.edit_result = "fallback"
     asyncio.run(dispatch(store, mock))
     assert mock.sent[-1][0] == "310"

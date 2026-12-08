@@ -128,7 +128,7 @@ def test_queue_receipt_confirm_reschedule_and_cancel(tmp_path):
         asyncio.run(dispatch(store,api))  # Both parties receive the move.
     clock[0] = moved["requested_at"] - 10800
     asyncio.run(dispatch(store,api))
-    assert "16:00" in api.sent[-1][1] and "ожидает согласования" in api.sent[-1][1]
+    assert "14:00" in api.sent[-1][1] and "согласованном визите" in api.sent[-1][1]
     with store.connect(True) as db:
         store.change(db,store.find(db,owner,bid),Change(cancel=True))
     for _ in range(3):
